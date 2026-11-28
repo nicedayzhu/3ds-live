@@ -98,6 +98,19 @@ int main(void) {
         unsigned limit=live_combined_payload_limit(wire);
         assert(live_combined_wire(limit)<=wire&&live_combined_wire(limit+1)>wire);
     }
+    uint8_t tiles[9 * LIVE_CHUNK], parity[LIVE_PAIR_PARITY][LIVE_CHUNK] = {{0}};
+    uint8_t parity_scratch[LIVE_CHUNK];
+    for (unsigned i = 0; i < sizeof tiles; ++i) {
+        tiles[i] = (uint8_t)((i * 13u + i / 251u) & 255);
+        parity[i / LIVE_CHUNK % LIVE_PAIR_PARITY][i % LIVE_CHUNK] ^= tiles[i];
+        for (unsigned stripe = 0; stripe < LIVE_PAIR_PARITY; ++stripe) {
+            const uint8_t *p = live_top_parity(tiles, i + 1, stripe, LIVE_PAIR_PARITY, parity_scratch);
+            if (stripe * LIVE_CHUNK > i)
+                assert(!p);
+            else
+                assert(p && !memcmp(p, parity[stripe], LIVE_CHUNK));
+        }
+    }
     uint8_t top[3509],bottom[1267],chunk[LIVE_CHUNK+16];
     for(unsigned i=0;i<sizeof top;i++)top[i]=(uint8_t)(i%251);
     for(unsigned i=0;i<sizeof bottom;i++)bottom[i]=(uint8_t)(i%239);

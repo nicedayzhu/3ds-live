@@ -18,6 +18,7 @@ struct capture {
 	unsigned pacing;
 	unsigned pacing_calls;
 	unsigned ack_r20;
+	uint64_t gray_at;
 	unsigned repair_peer;
 	unsigned repair_requests;
 	unsigned row_flags;
@@ -61,6 +62,11 @@ static void on_r20(uint64_t now)
 	(void)now;
 
 	c->ack_r20++;
+}
+
+static void on_gray(uint64_t now)
+{
+	ctx->gray_at = now;
 }
 
 static void on_repair_peer(uint64_t now)
@@ -107,6 +113,7 @@ static const struct live_control_ops ops = {
     .set_mask = on_mask,
     .set_pacing = on_pacing,
     .ack_r20 = on_r20,
+    .ack_gray = on_gray,
     .repair_peer = on_repair_peer,
     .repair_request = on_repair_request,
     .ack_rows = on_rows,
@@ -192,12 +199,32 @@ static void test_rows_repair_and_feedback(void)
 {
 	struct capture c = {0};
 	uint8_t rows[16] = "R17A";
+	uint8_t offer[12] = "R28A";
 	uint8_t repair[16] = "R19N";
 	uint8_t feedback[28] = "R3FB";
 	const uint64_t now = 1234;
 
 	ctx = &c;
 
+	/* R28A is the only remaining gray capability: the Old 3DS has one
+	 * fixed frame format. */
+	put32(offer + 8, 9);
+	assert(
+	    live_control_handle(offer, sizeof offer, now, 3, true, 60, &ops));
+	assert(!c.gray_at);
+	put32(offer + 8, 1);
+	assert(!live_control_handle(offer, sizeof offer - 1, now, 3, true, 60,
+				    &ops));
+	assert(live_control_handle(offer, sizeof offer, now + 1, 3, true, 60,
+				   &ops));
+	assert(c.gray_at == now + 1);
+	memcpy(offer, "R31A", 4);
+	assert(!live_control_handle(offer, sizeof offer, now + 2, 3, true, 60,
+				    &ops));
+	memcpy(offer, "R26A", 4);
+	assert(!live_control_handle(offer, sizeof offer, now + 2, 3, true, 60,
+				    &ops));
+	assert(c.gray_at == now + 1);
 	put32(rows + 8, 1);
 	put32(rows + 12, 0x10203040);
 	assert(live_control_handle(rows, sizeof(rows), now, 3, true, 60, &ops));

@@ -24,7 +24,7 @@ static void test_missing_file_keeps_defaults(void)
 	struct live_config config;
 
 	remove(test_path);
-	assert(live_config_load(&config, test_path));
+	assert(live_config_load(&config, test_path, false));
 	assert(config.enabled);
 	assert(config.fps == 30);
 	assert(config.rate == 800000);
@@ -47,7 +47,7 @@ static void test_parses_comments_and_keys(void)
 		   "audio=off\n"
 		   "combined_fec=off\n");
 
-	assert(live_config_load(&config, test_path));
+	assert(live_config_load(&config, test_path, false));
 	assert(config.enabled);
 	assert(!config.automatic_host);
 	assert(strcmp(config.host, "192.168.0.104") == 0);
@@ -66,13 +66,56 @@ static void test_rejects_invalid_values(void)
 
 	write_file("enabled=on\nhost=127.0.0.1\nfps=17\n"
 		   "bytes_per_second=100\nport=0\n");
-	assert(live_config_load(&config, test_path));
+	assert(live_config_load(&config, test_path, false));
 	assert(!live_config_valid(&config));
 
 	write_file("enabled=on\nhost=auto\nfps=30\n"
 		   "bytes_per_second=2000000\nport=8001\n");
-	assert(live_config_load(&config, test_path));
+	assert(live_config_load(&config, test_path, false));
 	assert(live_config_valid(&config));
+}
+
+static void test_old_model(void)
+{
+	struct live_config cfg;
+
+	remove(test_path);
+	assert(live_config_load(&cfg, test_path, true));
+	assert(live_config_valid(&cfg) && cfg.fps == 30 && cfg.rate == 600000);
+	assert(!cfg.audio_enabled);
+	/* The gray path has one frame shape: both values are caps. */
+	write_file("fps=24\nbytes_per_second=2000000\naudio=on\n");
+	assert(live_config_load(&cfg, test_path, true));
+	assert(cfg.fps == 30 && cfg.rate == 600000 && cfg.audio_enabled);
+	write_file("fps=30\nbytes_per_second=400000\n");
+	assert(live_config_load(&cfg, test_path, true) && cfg.rate == 400000);
+	write_file("fps=17\nbytes_per_second=100\n");
+	assert(live_config_load(&cfg, test_path, true) &&
+	       !live_config_valid(&cfg));
+}
+
+/* Old 3DS no longer selects a stream mode: the console always streams the
+ * native top screen as gray. Unknown keys must not change the defaults. */
+static void test_old_model_ignores_mode_key(void)
+{
+	struct live_config cfg;
+
+	remove(test_path);
+	assert(live_config_load(&cfg, test_path, true));
+	assert(cfg.fps == 30 && cfg.rate == 600000 && !cfg.audio_enabled);
+	write_file("old3ds_mode=dual\n");
+	assert(live_config_load(&cfg, test_path, true));
+	assert(cfg.fps == 30 && cfg.rate == 600000 && !cfg.audio_enabled);
+	write_file("old3ds_mode=gray\n");
+	assert(live_config_load(&cfg, test_path, true));
+	assert(cfg.fps == 30 && cfg.rate == 600000 && !cfg.audio_enabled);
+	write_file("old3ds_mode=\n");
+	assert(live_config_load(&cfg, test_path, true) && cfg.fps == 30 &&
+	       cfg.rate == 600000);
+	/* A New 3DS ignores the Old 3DS caps. */
+	write_file("old3ds_mode=dual\n");
+	assert(live_config_load(&cfg, test_path, false));
+	assert(cfg.fps == 30 && cfg.rate == 800000 && cfg.audio_enabled);
 }
 
 int main(void)
@@ -80,6 +123,8 @@ int main(void)
 	test_missing_file_keeps_defaults();
 	test_parses_comments_and_keys();
 	test_rejects_invalid_values();
+	test_old_model();
+	test_old_model_ignores_mode_key();
 	remove(test_path);
 	puts("test_live_config: ok");
 	return 0;

@@ -32,6 +32,6 @@ int main(void)
         assert((error.red[i] != 0) == (i < 6 || (i >= 12 && i < 18)));
         assert(!error.green[i] && !error.blue[i]);
     }
-    assert(!wait.red[0] && wait.red[15] > wait.red[8] && wait.red[8] > wait.red[1]);
+    assert(wait.red[0] && wait.red[1] > wait.red[8] && wait.red[8] > wait.red[15]);
     return 0;
 }

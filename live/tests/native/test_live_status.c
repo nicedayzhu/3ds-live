@@ -13,6 +13,54 @@ static uint32_t get32(const uint8_t *p)
 	       (uint32_t)p[3] << 24;
 }
 
+static void test_burst_bounds(const struct live_status_main *main_status,
+			      const struct live_status_aux *aux)
+{
+	uint8_t complete[512], burst[sizeof complete + 1];
+	struct live_status_packet layout[LIVE_STATUS_MAX_PACKETS];
+	struct live_status_packet packets[LIVE_STATUS_MAX_PACKETS + 1];
+	unsigned total =
+	    live_status_build_burst(complete, sizeof complete, main_status, aux,
+				    layout, LIVE_STATUS_MAX_PACKETS);
+	assert(total > 1);
+	for (size_t cap = 0; cap <= sizeof complete; cap++) {
+		for (unsigned slots = 0; slots <= LIVE_STATUS_MAX_PACKETS;
+		     slots++) {
+			memset(burst, 0xab, sizeof burst);
+			memset(packets, 0xab, sizeof packets);
+			unsigned count = live_status_build_burst(
+			    burst, cap, main_status, aux, packets, slots);
+			unsigned expected = 0;
+			size_t used = 0;
+			for (unsigned i = 0; i < total && expected < slots;
+			     i++) {
+				if (layout[i].size > cap - used) {
+					if (!i)
+						break; /* The main status is
+							  required. */
+					continue;
+				}
+				assert(expected < count);
+				assert(packets[expected].offset == used &&
+				       packets[expected].size ==
+					   layout[i].size);
+				assert(!memcmp(burst + used,
+					       complete + layout[i].offset,
+					       layout[i].size));
+				used += layout[i].size;
+				expected++;
+			}
+			assert(count == expected);
+			for (size_t i = used; i < sizeof burst; i++)
+				assert(burst[i] == 0xab);
+			for (unsigned i = count; i <= LIVE_STATUS_MAX_PACKETS;
+			     i++)
+				assert(packets[i].offset == 0xabab &&
+				       packets[i].size == 0xabab);
+		}
+	}
+}
+
 static void test_burst_layout(void)
 {
 	struct live_status_main main_status = {
@@ -45,10 +93,27 @@ static void test_burst_layout(void)
 	assert(memcmp(burst + packets[3].offset, "R17T", 4) == 0);
 	assert(memcmp(burst + packets[4].offset, "R17S", 4) == 0);
 	assert(memcmp(burst + packets[5].offset, "R20S", 4) == 0);
+	assert(get32(burst + packets[5].offset + 4) == aux.session);
+	assert(get32(burst + packets[5].offset + 8) == 1);
 	assert(memcmp(burst + packets[6].offset, "R19S", 4) == 0);
 	assert(memcmp(burst + packets[7].offset, "R19T", 4) == 0);
 	assert(memcmp(burst + packets[8].offset, "R21S", 4) == 0);
 	assert(packets[9].size == 192);
+	test_burst_bounds(&main_status, &aux);
+
+	/* Old 3DS: one fixed gray format. The only capability packet is R28S
+	 * and the media always runs at 30 FPS within 600000 B/s. */
+	main_status.old_model = true;
+	main_status.fps = 30;
+	count = live_status_build_burst(burst, sizeof burst, &main_status, &aux,
+					packets, LIVE_STATUS_MAX_PACKETS);
+	assert(count == 8 && packets[1].size == 12);
+	const uint8_t *offer = burst + packets[1].offset;
+	assert(!memcmp(offer, "R28S", 4) && get32(offer + 4) == aux.session &&
+	       get32(offer + 8) == 1);
+	assert(!memcmp(burst + packets[2].offset, "R17T", 4));
+	assert(get32(burst + 20) == 30 && get32(burst + 72) == (1u << 30));
+	test_burst_bounds(&main_status, &aux);
 }
 
 int main(void)
@@ -88,6 +153,14 @@ int main(void)
 	assert(get32(packet + 52) == 2);
 	assert(get32(packet + 56) == 3);
 
+	assert(get32(packet + 68) == 2000000);
+	assert(get32(packet + 72) & (1u << 30));
+	status.old_model = true;
+	status.rate = status.video_rate = 600000;
+	status.fps = 30;
+	assert(live_status_main_build(packet, sizeof(packet), &status) == 76);
+	assert(get32(packet + 68) == 600000 &&
+	       get32(packet + 72) == (1u << 30));
 	status.audio_enabled = true;
 	assert(live_status_main_build(packet, sizeof(packet), &status) == 108);
 	assert(memcmp(packet, "R9ST", 4) == 0);

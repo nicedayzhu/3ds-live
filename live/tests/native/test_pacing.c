@@ -16,6 +16,14 @@ static void frame_pacing(void) {
     assert(live_video_pacing_rate(medium,31,15,ceiling)==(uint64_t)(medium*15u*100u+91)/92);
     unsigned heavy=live_combined_wire(100000);
     assert(live_video_pacing_rate(heavy,86,30,ceiling)==ceiling);
+    /* Top-only gray counts the parity datagrams when deciding whether to
+     * spread the frame. A full six-packet smooth frame uses ~30.67 ms. */
+    LiveVideoPacing gray = {0};
+    live_video_slot(&gray, 0, 7224, 6, 30, 500000);
+    assert(gray.rate == 235566 && gray.peak < 500000);
+    assert(live_packet_due(0, 0, 7224, gray.rate, clock) == 30667);
+    live_video_slot(&gray, 0, 21492, 18, 20, 500000);
+    assert(gray.rate == 467218 && gray.peak == 500000);
     assert(live_packet_due(0,0,heavy,ceiling,clock)>clock/30);
     /* A late or repeated key spends the same bytes. Missing its slot cannot
      * turn the next packets into a burst or steal the audio allocation. */

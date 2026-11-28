@@ -24,6 +24,7 @@ int main(void)
 {
     snprintf(path, sizeof path, "launcher-status-test-%ld.txt", (long)getpid());
     const struct { const char *state, *led; LauncherState expected; } cases[] = {
+        {"starting", "waiting", LAUNCHER_STARTING}, {"stopping", "off", LAUNCHER_STOPPING},
         {"idle", "ready", LAUNCHER_READY}, {"idle", "off", LAUNCHER_STOPPED},
         {"searching", "waiting", LAUNCHER_SEARCHING}, {"streaming", "waiting", LAUNCHER_PAIRED},
         {"streaming", "receiving", LAUNCHER_RECEIVING}, {"sleep", "off", LAUNCHER_SLEEP},
