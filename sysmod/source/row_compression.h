@@ -3,6 +3,7 @@
 
 #include "live_jpeg_rows.h"
 #include "lz4.h"
+#include "live_wire.h"
 
 /* A skipped optional pass leaves the original R17D publication intact.
  * After a long scheduling interruption, probe again with the startup cost
@@ -23,7 +24,8 @@ static inline LZ4_stream_t *live_r20_dictionary(void *storage, size_t capacity,
 						const uint8_t *base, size_t len)
 {
 	if (!base || len <= 8 ||
-	    (memcmp(base, "R17K", 4) && memcmp(base, "R8J1", 4)) ||
+	    (memcmp(base, LIVE_TAG_ROW_KEY, 4) &&
+	     memcmp(base, LIVE_TAG_COMPACT_JPEG, 4)) ||
 	    base[4] != 1 || base[6] != 0x40 || base[7] != 1 ||
 	    base[len - 2] != 0xff || base[len - 1] != 0xd9)
 		return NULL;
@@ -47,8 +49,8 @@ static inline size_t live_r20_pack(uint8_t *out, size_t cap,
 {
 	const size_t header = 20;
 	if (!out || !dictionary || !work || !delta || len <= header + 1 ||
-	    len > 128000 || memcmp(delta, "R17D", 4) || delta[4] != 1 ||
-	    delta[6] != 0x40 || delta[7] != 1 ||
+	    len > 128000 || memcmp(delta, LIVE_TAG_ROW_DELTA, 4) ||
+	    delta[4] != 1 || delta[6] != 0x40 || delta[7] != 1 ||
 	    live_rows_read32(delta + 8) != base_seq)
 		return 0;
 	if (cap >= len)
@@ -61,7 +63,7 @@ static inline size_t live_r20_pack(uint8_t *out, size_t cap,
 					   (int)(cap - header), 4);
 	if (n <= 0)
 		return 0;
-	memcpy(out, "R20D", 4);
+	memcpy(out, LIVE_TAG_DICT_DELTA, 4);
 	memcpy(out + 4, delta + 4,
 	       8); /* layout, Q, bottom width, base sequence */
 	live_rows_write32(out + 12, (uint32_t)len);

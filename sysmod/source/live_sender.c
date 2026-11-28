@@ -9,6 +9,7 @@
 #include "live_jpeg.h"
 #include "live_repair.h"
 #include "live_timing.h"
+#include "live_wire.h"
 
 #include <errno.h>
 #include <string.h>
@@ -324,8 +325,10 @@ static bool send_top_frame(struct tx_frame *tx, PacketPacing *pacing,
 		return false;
 	const unsigned chunk =
 	    pacing->gray_wide ? LIVE_GRAY_WIDE_CHUNK : LIVE_CHUNK;
-	const char *data_tag = pacing->gray_wide ? "R28W" : "R28P";
-	const char *parity_tag = pacing->gray_wide ? "R28Y" : "R28F";
+	const char *data_tag =
+	    pacing->gray_wide ? LIVE_TAG_GRAY_WIDE_DATA : LIVE_TAG_GRAY_DATA;
+	const char *parity_tag = pacing->gray_wide ? LIVE_TAG_GRAY_WIDE_PARITY
+						   : LIVE_TAG_GRAY_PARITY;
 	for (u32 i = 0; i < count; ++i) {
 		u32 offset = i * chunk;
 		u32 left = bytes - offset;
@@ -448,9 +451,9 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 			u8 *stripe = parity[index % LIVE_PAIR_PARITY];
 			for (u32 j = 0; j < len; j++)
 				stripe[j] ^= fragment[j];
-			ok = send_packet(pacing, deadline, "R10P", seq, stamp,
-					 sizes[0], sizes[1], index, fragment,
-					 len);
+			ok = send_packet(pacing, deadline, LIVE_TAG_PAIR_DATA,
+					 seq, stamp, sizes[0], sizes[1], index,
+					 fragment, len);
 			if (++index == count)
 				index = 0;
 		}
@@ -459,8 +462,8 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 			unsigned stripe = (count + order) % LIVE_PAIR_PARITY;
 			if (stripe >= count)
 				continue;
-			ok = send_packet(pacing, deadline, "R10F", seq, stamp,
-					 sizes[0], sizes[1], stripe,
+			ok = send_packet(pacing, deadline, LIVE_TAG_PAIR_PARITY,
+					 seq, stamp, sizes[0], sizes[1], stripe,
 					 parity[stripe], LIVE_CHUNK);
 		}
 	} else {
@@ -477,7 +480,8 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 					   off / LIVE_CHUNK % LIVE_PARITY];
 				for (u32 j = 0; j < len; j++)
 					stripe[j] ^= sending[sc][off + j];
-				ok = send_packet(pacing, deadline, "R3P2", seq,
+				ok = send_packet(pacing, deadline,
+						 LIVE_TAG_SINGLE_DATA, seq,
 						 stamp, sc, sizes[sc], off,
 						 sending[sc] + off, len);
 			}
@@ -486,8 +490,8 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 				if (stripe >= screenChunks[sc])
 					continue;
 				ok = send_packet(
-				    pacing, deadline, "R3F2", seq, stamp, sc,
-				    sizes[sc], stripe,
+				    pacing, deadline, LIVE_TAG_SINGLE_PARITY,
+				    seq, stamp, sc, sizes[sc], stripe,
 				    parity[sc * LIVE_PARITY + stripe],
 				    LIVE_CHUNK);
 			}

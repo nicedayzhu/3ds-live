@@ -2,6 +2,7 @@
  * R19P header layout.
  */
 #include "live_repair_packet.h"
+#include "live_wire.h"
 
 #include <string.h>
 
@@ -36,7 +37,7 @@ size_t live_repair_packet_build(uint8_t *packet, size_t capacity,
 	    !live_repair_payload_size(frame, index))
 		return 0;
 
-	memcpy(packet, "R19P", 4);
+	memcpy(packet, LIVE_TAG_REPAIR_DATA, 4);
 	put32(packet + 4, session);
 	put32(packet + 8, frame->seq);
 	put32(packet + 12, frame->pts);

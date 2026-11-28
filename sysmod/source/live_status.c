@@ -8,6 +8,7 @@
 #include "live_fps.h"
 #include "live_pair.h"
 #include "live_repair.h"
+#include "live_wire.h"
 
 #include <string.h>
 
@@ -69,7 +70,9 @@ size_t live_status_main_build(uint8_t *buffer, size_t capacity,
 		values[25] = status->audio_queue_depth;
 	}
 
-	memcpy(buffer, status->audio_enabled ? "R9ST" : "R7ST", HEADER_BYTES);
+	memcpy(buffer,
+	       status->audio_enabled ? LIVE_TAG_STATUS_AUDIO : LIVE_TAG_STATUS,
+	       HEADER_BYTES);
 	for (i = 0; i < words; i++)
 		put32(buffer + HEADER_BYTES + i * WORD_BYTES, values[i]);
 
@@ -138,33 +141,37 @@ unsigned live_status_build_burst(uint8_t *buffer, size_t capacity,
 
 	if (main_status->old_model) {
 		/* The only Old 3DS frame format is the native gray JPEG. */
-		STATUS_WORDS(&burst, "R28S", aux->session, 1);
+		STATUS_WORDS(&burst, LIVE_TAG_GRAY_OFFER, aux->session, 1);
 	} else {
-		STATUS_WORDS(&burst, "R16S", aux->session, 1,
+		STATUS_WORDS(&burst, LIVE_TAG_QUALITY_OFFER, aux->session, 1,
 			     aux->quality_target, aux->duration_ms);
-		STATUS_WORDS(&burst, "R16Q", aux->session, 1,
-			     LIVE_JPEG_EXTRA_QUALITY);
+		STATUS_WORDS(&burst, LIVE_TAG_QUALITY_CAPABILITY, aux->session,
+			     1, LIVE_JPEG_EXTRA_QUALITY);
 	}
 
-	STATUS_WORDS(&burst, "R17T", aux->session, aux->duration_ms,
+	STATUS_WORDS(&burst, LIVE_TAG_ROW_REPORT, aux->session,
+		     aux->duration_ms,
 		     (uint32_t)(aux->audio_wire_bytes + aux->video_wire_bytes),
 		     (uint32_t)aux->video_wire_bytes);
 
 	if (aux->rows_enabled && aux->compact_jpeg) {
-		STATUS_WORDS(&burst, "R17S", aux->session, 1);
+		STATUS_WORDS(&burst, LIVE_TAG_ROW_OFFER, aux->session, 1);
 		if (aux->combined_fec)
-			STATUS_WORDS(&burst, "R20S", aux->session, 1);
+			STATUS_WORDS(&burst, LIVE_TAG_DICT_OFFER, aux->session,
+				     1);
 	}
 
 	if (aux->combined_fec && !main_status->old_model)
-		STATUS_WORDS(&burst, "R19S", aux->session, 1, LIVE_REPAIR_MAX);
+		STATUS_WORDS(&burst, LIVE_TAG_REPAIR_OFFER, aux->session, 1,
+			     LIVE_REPAIR_MAX);
 
-	STATUS_WORDS(&burst, "R19T", aux->session, aux->duration_ms,
-		     aux->overwritten, aux->row_repeats, aux->repair_requests,
-		     aux->repair_packets, aux->repair_wire_bytes,
-		     aux->audio_dropped, aux->audio_expired,
-		     aux->send_active_us);
-	STATUS_WORDS(&burst, "R21S", aux->session, 1, aux->pacing_mode);
+	STATUS_WORDS(&burst, LIVE_TAG_REPAIR_REPORT, aux->session,
+		     aux->duration_ms, aux->overwritten, aux->row_repeats,
+		     aux->repair_requests, aux->repair_packets,
+		     aux->repair_wire_bytes, aux->audio_dropped,
+		     aux->audio_expired, aux->send_active_us);
+	STATUS_WORDS(&burst, LIVE_TAG_PACING_OFFER, aux->session, 1,
+		     aux->pacing_mode);
 	uint8_t *packet = reserve_packet(&burst, sizeof aux->pacing_words);
 	if (packet)
 		memcpy(packet, aux->pacing_words, sizeof aux->pacing_words);

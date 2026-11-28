@@ -1,7 +1,11 @@
 # 3DS Live 协议标记
 
 所有报文以 4 字节 ASCII magic 开头，后面是 little-endian `u32` 字段。
-这些不是标准缩写，而是内部协议标签：
+这些不是标准缩写，而是内部协议标签。
+
+标签在代码里只出现一处：`codec/include/live_wire.h` 的 `LIVE_TAG_*` 常量（C 与 C++ 共用）。
+业务代码不再写 `"R23C"` 这样的字面量，所以读到 `live_wire_has_tag(msg, size, LIVE_TAG_SCREEN_MASK)`
+就知道这一步在处理屏掩码；`live/tests/native/test_live_wire.c` 用字面量把它们钉在下面的表格上。
 
 ```
 R 16 C

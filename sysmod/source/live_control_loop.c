@@ -6,6 +6,7 @@
 
 #include "live_control.h"
 #include "live_status.h"
+#include "live_wire.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -86,7 +87,8 @@ void poll_frame_feedback(u64 now)
 	    from.sin_port != stream.net.target.sin_port ||
 	    from.sin_addr.s_addr != stream.net.target.sin_addr.s_addr)
 		return;
-	if (n >= 4 && !memcmp(stream.control.deferred_bytes, "R19N", 4))
+	if (n >= 4 &&
+	    !memcmp(stream.control.deferred_bytes, LIVE_TAG_REPAIR_NACK, 4))
 		accept_repair(stream.control.deferred_bytes, n, now);
 	else {
 		stream.control.deferred_from = from;
@@ -339,7 +341,7 @@ static void send_status_burst(u64 *due)
 	u32 capacity;
 	if (live_timing_marker(stream.runtime.last_status_tick, &capacity)) {
 		u8 marker[24];
-		memcpy(marker, "R12D", 4);
+		memcpy(marker, LIVE_TAG_TIMING_MARKER, 4);
 		put32(marker + 4, stream.runtime.session);
 		put32(marker + 8, 1);
 		put32(marker + 12, capacity);
@@ -414,7 +416,7 @@ static void control_receive(u64 *due)
 		if (n < 8 || get32(msg + 4) != stream.runtime.session)
 			continue;
 		if (stream.net.automatic_host && n >= 4 &&
-		    !memcmp(msg, "3DLA", 4)) {
+		    !memcmp(msg, LIVE_TAG_DISCOVERY_ANSWER, 4)) {
 			bool first = !stream.net.discovery.peer;
 			u32 address = ntohl(from.sin_addr.s_addr);
 			if (live_reply_address(address,

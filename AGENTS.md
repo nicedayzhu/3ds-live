@@ -171,6 +171,13 @@ DSP 混音 --audio_main--> live_audio_submit -> send_audio（IMA ADPCM，R9A1）
 ### 3.3 协议约束（改动前必读）
 
 - 所有报文 = 4 字节 ASCII magic + little-endian `u32` 序列。标签语义见 `docs/PROTOCOL.md`。
+- **标签只在 `codec/include/live_wire.h` 里写一次**：`LIVE_TAG_*` 常量按"接收端→掌机 / 掌机→接收端 /
+  媒体 / 旧格式 / 发现"分组，命名说明用途（`_OFFER` 宣告能力、`_ACK` 应答、`_REPORT` 诊断、`_DATA`/
+  `_PARITY` 媒体与校验条）。业务代码一律用常量，禁止再写 `"R23C"` 这样的字面量；比较用
+  `live_wire_has_tag()`，写入用 `live_wire_put_tag()`。新增格式先加常量，再补
+  `live/tests/native/test_live_wire.c` 的字节断言与 `docs/PROTOCOL.md`。
+- 测试代码是**故意**保留字面量的：`test_live_wire.c`、`live/qt/test_session.cpp`、`test_transport.cpp`
+  里的 `"R28P"` 就是协议本身，改动 `live_wire.h` 会在测试里先失败，而不是等到真机联调才暴露。
 - 状态：`R7ST`（76 字节，无音频）/ `R9ST`（108 字节，带音频），每秒一次。报文偏移 68 处的 `u32` 是
   **最大支持码率**，偏移 72 处是**支持的 FPS 位图**（零基 word 16/17，`live_fps.h` 的
   `live_fps_flag()`）。接收端对这两个字段做校验，`capability` 必须在

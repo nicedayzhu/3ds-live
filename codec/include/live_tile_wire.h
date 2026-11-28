@@ -5,6 +5,7 @@
 #include "live_pair.h"
 #include "lz4.h"
 #include <string.h>
+#include "live_wire.h"
 
 /* A block has one fixed, independently decodable LTC1 frame as its payload.
  * Require at least one fewer data datagram, including the four-byte tag. */
@@ -22,18 +23,18 @@ static inline size_t live_tile_pack(void *work, const uint8_t *tiles,
 					   (int)capacity - 4, 8);
 	if (!n)
 		return 0;
-	memcpy(dst, "LTCZ", 4);
+	memcpy(dst, LIVE_TAG_TILE_PACKED, 4);
 	return 4u + (unsigned)n;
 }
 
 static inline int live_tile_unpack(const char *src, size_t size, char *tiles)
 {
 	return size > 4 && size <= LIVE_TILE_PACK_LIMIT &&
-	       !memcmp(src, "LTCZ", 4) &&
+	       !memcmp(src, LIVE_TAG_TILE_PACKED, 4) &&
 	       LZ4_decompress_safe(src + 4, tiles, (int)size - 4,
 				   LIVE_TOP_TILE_BYTES) ==
 		   LIVE_TOP_TILE_BYTES &&
-	       !memcmp(tiles, "LTC1", 4);
+	       !memcmp(tiles, LIVE_TAG_TILE_RAW, 4);
 }
 
 #endif

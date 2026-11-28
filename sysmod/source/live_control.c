@@ -5,6 +5,7 @@
 
 #include "live_fps.h"
 #include "live_pair.h"
+#include "live_wire.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -25,9 +26,10 @@ static bool handle_config(const uint8_t *msg, int size, uint64_t now,
 			  unsigned current_quality,
 			  const struct live_control_ops *ops)
 {
-	bool quality = size >= 28 && size <= 32 && is_tag(msg, size, "R16C");
-	bool legacy = size == 20 && is_tag(msg, size, "R6CF");
-	bool budget = size == 24 && is_tag(msg, size, "R10C");
+	bool quality = size >= 28 && size <= 32 &&
+		       is_tag(msg, size, LIVE_TAG_CONFIG_QUALITY);
+	bool legacy = size == 20 && is_tag(msg, size, LIVE_TAG_CONFIG_LEGACY);
+	bool budget = size == 24 && is_tag(msg, size, LIVE_TAG_CONFIG_BUDGET);
 	struct live_control_config config;
 	uint32_t sequence, fps, rate;
 
@@ -67,7 +69,7 @@ bool live_control_handle(const uint8_t *msg, int size, uint64_t now,
 	if (!msg || size < 4 || !ops)
 		return false;
 
-	if (size == 16 && is_tag(msg, size, "R21C")) {
+	if (size == 16 && is_tag(msg, size, LIVE_TAG_PACING_CONFIG)) {
 		uint32_t requested;
 
 		if (get32(msg + 8) != 1)
@@ -78,7 +80,7 @@ bool live_control_handle(const uint8_t *msg, int size, uint64_t now,
 		return true;
 	}
 
-	if (size == 12 && is_tag(msg, size, "R28A")) {
+	if (size == 12 && is_tag(msg, size, LIVE_TAG_GRAY_ACK)) {
 		uint32_t value = get32(msg + 8);
 		if ((value == 1 || value == LIVE_GRAY_WIDE_CAPABILITY ||
 		     value == LIVE_OLD_EXPERIMENTAL_FPS) &&
@@ -86,13 +88,13 @@ bool live_control_handle(const uint8_t *msg, int size, uint64_t now,
 			ops->ack_gray(value, now);
 		return true;
 	}
-	if (size == 12 && is_tag(msg, size, "R20A")) {
+	if (size == 12 && is_tag(msg, size, LIVE_TAG_DICT_ACK)) {
 		if (get32(msg + 8) == 1 && ops->ack_r20)
 			ops->ack_r20(now);
 		return true;
 	}
 
-	if (size == 12 && is_tag(msg, size, "R23C")) {
+	if (size == 12 && is_tag(msg, size, LIVE_TAG_SCREEN_MASK)) {
 		uint32_t mask = get32(msg + 8);
 
 		if (mask >= 1 && mask <= 3 && ops->set_mask)
@@ -100,19 +102,19 @@ bool live_control_handle(const uint8_t *msg, int size, uint64_t now,
 		return true;
 	}
 
-	if (size == 12 && is_tag(msg, size, "R19A")) {
+	if (size == 12 && is_tag(msg, size, LIVE_TAG_REPAIR_ACK)) {
 		if (get32(msg + 8) == 1 && ops->repair_peer)
 			ops->repair_peer(now);
 		return true;
 	}
 
-	if (size >= 4 && is_tag(msg, size, "R19N")) {
+	if (size >= 4 && is_tag(msg, size, LIVE_TAG_REPAIR_NACK)) {
 		if (ops->repair_request)
 			ops->repair_request(msg, size, now);
 		return true;
 	}
 
-	if (size == 16 && is_tag(msg, size, "R17A")) {
+	if (size == 16 && is_tag(msg, size, LIVE_TAG_ROW_ACK)) {
 		uint32_t flags = get32(msg + 8);
 		uint32_t sequence = get32(msg + 12);
 
@@ -121,7 +123,7 @@ bool live_control_handle(const uint8_t *msg, int size, uint64_t now,
 		return true;
 	}
 
-	if (size == 28 && is_tag(msg, size, "R3FB")) {
+	if (size == 28 && is_tag(msg, size, LIVE_TAG_FEEDBACK)) {
 		if (ops->feedback)
 			ops->feedback(get32(msg + 8), get32(msg + 16), now);
 		return true;

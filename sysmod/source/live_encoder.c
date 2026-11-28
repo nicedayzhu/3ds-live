@@ -11,6 +11,7 @@
 #include "live_jpeg_wire.h"
 #include "live_pacing.h"
 #include "live_pair.h"
+#include "live_wire.h"
 #include "live_row_refresh.h"
 #include "live_timing.h"
 
@@ -228,7 +229,7 @@ static void publish_rows(const struct row_pair_plan *plan,
 		for (unsigned sc = 0; sc < 2; sc++)
 			memcpy(stream.row.candidate->bytes +
 				   (sc ? stream.row.candidate->length[0] : 0),
-			       "R17K", 4);
+			       LIVE_TAG_ROW_KEY, 4);
 		stream.row.sends = 0;
 		stream.row.last_key = now;
 		stream.row.keys++;

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include "live_wire.h"
 
 #define LIVE_DISCOVERY_BYTES 12
 #define LIVE_DISCOVERY_PORT 8002
@@ -79,7 +80,7 @@ static inline void live_discover_probe(LiveDiscovery *state, uint32_t session,
 	if (++state->challenge == 0)
 		++state->challenge;
 	state->outstanding = true;
-	memcpy(packet, "3DLS", 4);
+	memcpy(packet, LIVE_TAG_DISCOVERY_PROBE, 4);
 	live_discovery_fields(packet, session, state->challenge);
 }
 
@@ -100,7 +101,7 @@ live_discover_invited_probe(LiveDiscovery *state, uint32_t session,
 	if (!state->outstanding)
 		live_discover_probe(state, session, packet);
 	else {
-		memcpy(packet, "3DLS", 4);
+		memcpy(packet, LIVE_TAG_DISCOVERY_PROBE, 4);
 		live_discovery_fields(packet, session, state->challenge);
 	}
 }

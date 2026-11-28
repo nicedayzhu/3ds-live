@@ -1,6 +1,7 @@
 #ifndef LIVE_JPEG_ROWS_H
 #define LIVE_JPEG_ROWS_H
 #include "live_jpeg_wire.h"
+#include "live_wire.h"
 
 #define LIVE_JPEG_ROWS_COUNT 15u
 #define LIVE_JPEG_DELTA_HEADER 20u
@@ -53,7 +54,8 @@ static inline int live_jpeg_rows_parse(LiveJpegRows *rows, const uint8_t *src,
 				       size_t len)
 {
 	if (!rows || !src || len < 10u || len > LIVE_JPEG_WIRE_MAX_PAYLOAD ||
-	    (memcmp(src, "R8J1", 4) && memcmp(src, "R17K", 4)) ||
+	    (memcmp(src, LIVE_TAG_COMPACT_JPEG, 4) &&
+	     memcmp(src, LIVE_TAG_ROW_KEY, 4)) ||
 	    !live_rows_format_valid(src) || src[len - 2] != 0xff ||
 	    src[len - 1] != 0xd9)
 		return 0;
@@ -144,7 +146,7 @@ static inline size_t live_jpeg_rows_pack(uint8_t *out, size_t cap,
 				pos += 4u + lengths[i];
 			}
 	}
-	memcpy(out, "R17D", 4);
+	memcpy(out, LIVE_TAG_ROW_DELTA, 4);
 	memcpy(out + 4, format, 4);
 	live_rows_write32(out + 8, base_seq);
 	live_rows_write32(out + 12, mask); /* Upper 17 bits reserved. */
@@ -162,7 +164,8 @@ live_jpeg_rows_restore(uint8_t *out, size_t cap, const uint8_t *delta,
 {
 	if (!out || !delta || !base || delta_len < LIVE_JPEG_DELTA_HEADER ||
 	    !live_rows_span_valid(base_rows, base_len) ||
-	    memcmp(delta, "R17D", 4) || memcmp(delta + 4, base + 4, 4) ||
+	    memcmp(delta, LIVE_TAG_ROW_DELTA, 4) ||
+	    memcmp(delta + 4, base + 4, 4) ||
 	    live_rows_read32(delta + 8) != expected_base_seq)
 		return 0;
 	uint32_t mask = live_rows_read32(delta + 12),
@@ -173,7 +176,7 @@ live_jpeg_rows_restore(uint8_t *out, size_t cap, const uint8_t *delta,
 		return 0;
 	size_t pos = LIVE_JPEG_DELTA_HEADER,
 	       written = LIVE_JPEG_WIRE_HEADER_SIZE;
-	memcpy(out, "R8J1", 4);
+	memcpy(out, LIVE_TAG_COMPACT_JPEG, 4);
 	memcpy(out + 4, base + 4, 4);
 	for (unsigned i = 0; i < LIVE_JPEG_ROWS_COUNT; ++i) {
 		const uint8_t *row = base + base_rows->offsets[i];

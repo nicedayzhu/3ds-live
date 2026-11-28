@@ -4,6 +4,7 @@
 #include "live_audio_sender.h"
 
 #include "packet_report.h"
+#include "live_wire.h"
 
 #include <3ds.h>
 #include <string.h>
@@ -115,7 +116,7 @@ void live_audio_sender_send(struct live_audio_sender *sender, uint32_t session,
 	repeat = live_audio_history_repeat(&sender->history, svcGetSystemTick(),
 					   AUDIO_AGE_TICKS);
 	repeat_count = repeat ? repeat->count : 0;
-	memcpy(packet, "R9A1", 4);
+	memcpy(packet, LIVE_TAG_AUDIO, 4);
 	put32(packet + 4, session);
 	put32(packet + 8, ++sender->packet_sequence);
 	put16(packet + 12, (uint16_t)(count + repeat_count));

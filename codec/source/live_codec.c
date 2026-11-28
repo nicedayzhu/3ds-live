@@ -1,5 +1,6 @@
 #include "live_codec.h"
 #include "live_gray.h"
+#include "live_wire.h"
 #include <string.h>
 #if defined(__ARM_FEATURE_SIMD32)
 #include <arm_acle.h>
@@ -75,7 +76,7 @@ size_t live_encode_gray_top(const uint8_t *sampled, uint8_t *out,
 {
 	if (!sampled || !out || capacity < LIVE_GRAY_TOP_BYTES)
 		return 0;
-	memcpy(out, "LTG1", 4);
+	memcpy(out, LIVE_TAG_GRAY_TILE_SMOOTH, 4);
 	uint8_t *tile = out + 4;
 	for (unsigned x = 0; x < 200; x += 4)
 		for (unsigned r = 0; r < 120; r += 4, tile += 3) {
@@ -98,7 +99,7 @@ size_t live_encode_gray_native(const uint8_t *packed, uint8_t *out,
 {
 	if (!packed || !out || capacity < LIVE_GRAY_NATIVE_BYTES)
 		return 0;
-	memcpy(out, "LTG2", 4);
+	memcpy(out, LIVE_TAG_GRAY_TILE_NATIVE, 4);
 	uint8_t *tile = out + 4;
 	for (unsigned x = 0; x < 400; x += 4)
 		for (unsigned r = 0; r < 120; r += 2, tile += 3) {
@@ -117,9 +118,11 @@ int live_decode_gray_top(const uint8_t *src, size_t size, uint8_t *rgb,
 	if (!src || !rgb || capacity < 400u * 240u * 3u)
 		return -1;
 	unsigned scale;
-	if (size == LIVE_GRAY_TOP_BYTES && !memcmp(src, "LTG1", 4))
+	if (size == LIVE_GRAY_TOP_BYTES &&
+	    !memcmp(src, LIVE_TAG_GRAY_TILE_SMOOTH, 4))
 		scale = 2;
-	else if (size == LIVE_GRAY_NATIVE_BYTES && !memcmp(src, "LTG2", 4))
+	else if (size == LIVE_GRAY_NATIVE_BYTES &&
+		 !memcmp(src, LIVE_TAG_GRAY_TILE_NATIVE, 4))
 		scale = 1;
 	else
 		return -1;
@@ -286,7 +289,7 @@ size_t live_encode(LiveScratch *s, const uint16_t *src, unsigned w, unsigned h,
 		s->order[0] = s->order[n - 1];
 		sift(s, n - 1, 0);
 	}
-	memcpy(out, "LTC1", 4);
+	memcpy(out, LIVE_TAG_TILE_RAW, 4);
 	wr(out + 4, w);
 	wr(out + 6, h);
 	wr(out + 8, tiles);
@@ -353,7 +356,7 @@ size_t live_encode_top_tiles(const uint16_t *sampled, uint8_t *out,
 {
 	if (!sampled || !out || capacity < LIVE_TOP_TILE_BYTES)
 		return 0;
-	memcpy(out, "LTC1", 4);
+	memcpy(out, LIVE_TAG_TILE_RAW, 4);
 	wr(out + 4, 400);
 	wr(out + 6, 240);
 	wr(out + 8, 1500);
@@ -367,7 +370,7 @@ size_t live_encode_top_tiles(const uint16_t *sampled, uint8_t *out,
 
 int live_decode(const uint8_t *src, size_t size, uint8_t *rgb, size_t cap)
 {
-	if (!src || !rgb || size < 12 || memcmp(src, "LTC1", 4))
+	if (!src || !rgb || size < 12 || memcmp(src, LIVE_TAG_TILE_RAW, 4))
 		return -1;
 	unsigned w = rd(src + 4), h = rd(src + 6), tiles = rd(src + 8);
 	if ((w != 400 && w != 320) || h != 240 || tiles != w * h / 64 ||
