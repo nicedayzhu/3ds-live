@@ -75,8 +75,12 @@ static enum resident_module resident_status(u32 pid)
 		if (strcmp(line, "exit_if_idle=1") == 0)
 			can_exit = true;
 		if (strncmp(line, "state=", 6) == 0) {
+			/* "stopped" is the last thing a module writes before it
+			 * exits: treat it as idle so the launcher waits for the
+			 * process instead of demanding a reboot. */
 			idle = strcmp(line + 6, "idle") == 0 ||
-			       strcmp(line + 6, "error") == 0;
+			       strcmp(line + 6, "error") == 0 ||
+			       strcmp(line + 6, "stopped") == 0;
 			active = idle || strcmp(line + 6, "streaming") == 0 ||
 				 strcmp(line + 6, "starting") == 0 ||
 				 strcmp(line + 6, "stopping") == 0 ||
@@ -259,11 +263,22 @@ LauncherPage launcher_module_start(struct launcher_module_watch *watch,
 			}
 		}
 		if (pid) {
-			// A late status from the current build can still
-			// confirm this process.
-			watch->enabled = resident == UNCONFIRMED;
-			watch->pid = pid;
-			return UI_REBOOT;
+			/* The old module may simply be on its way out (an
+			 * unreadable or "stopped" status is common right after
+			 * a stream ends). Give it the same two seconds before
+			 * asking for a reboot. */
+			for (int retry = 0; pid && retry < 20; ++retry) {
+				svcSleepThread(100000000);
+				if (!launcher_module_running(pid))
+					pid = running_pid();
+			}
+			if (pid) {
+				// A late status from the current build can
+				// still confirm this process.
+				watch->enabled = resident == UNCONFIRMED;
+				watch->pid = pid;
+				return UI_REBOOT;
+			}
 		}
 	}
 	/* ns:s is included in Luma's Homebrew Launcher service list. */
