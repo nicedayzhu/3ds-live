@@ -10,6 +10,7 @@
  * packed with no padding: column c, pixel r -> dst[c * out_rows + r].
  */
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -61,11 +62,11 @@ void fb_bgr8_gray4_band(uint32_t *dst, const uint8_t *bottom, unsigned pitch,
  * the low nibble), so 200 columns fill LIVE_GRAY_QUARTER_BYTES. src starts at
  * the first source column and the second column of the pair is skipped. */
 void fb_bgr8_gray4_quarter(uint8_t *dst, const uint8_t *src, uint32_t pitch,
-			   uint32_t cols);
+			   uint32_t cols, bool uncached);
 /* The same reader for any GSPGPU framebuffer format. RGBA8/RGB565/RGB5A1/
  * RGBA4 go through a byte-wise sampler; BGR8 keeps the fast loop. */
 void fb_to_gray4_quarter(uint8_t *dst, const uint8_t *src, uint32_t format,
-			 uint32_t pitch, uint32_t cols);
+			 uint32_t pitch, uint32_t cols, bool uncached);
 
 /* One column of `rows` pixels to RGB565 (step 1). Returns 0 for an unknown
  * format. */

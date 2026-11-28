@@ -363,7 +363,7 @@ static bool native_dma_frame(u8 *dst, u32 addr, u32 span, u32 format,
 		}
 		u64 sample = svcGetSystemTick();
 		fb_to_gray4_quarter(dst + (x / 2) * 60, g->pixels, format,
-				    pitch, n / 2);
+				    pitch, n / 2, false);
 		*sample_ticks += svcGetSystemTick() - sample;
 		x += n;
 	}
@@ -395,8 +395,10 @@ static bool native_direct_frame(u8 *dst, u32 address, u32 format, u32 pitch,
 		if (!current(generation))
 			return false;
 		unsigned n = 200 - x < 8 ? 200 - x : 8;
+		/* Mapped VRAM: every byte load is a separate bus transaction,
+		 * so the reader stages each column. */
 		fb_to_gray4_quarter(dst + x * 60, src + 2 * x * pitch, format,
-				    pitch, n);
+				    pitch, n, true);
 	}
 	return true;
 }

@@ -201,13 +201,32 @@ static inline unsigned quarter_y(const uint8_t *p)
  * VRAM framebuffer serves the CPU at about 13 MB/s: 288 KB a frame cost 25 ms
  * of bus time and pinned the console at 18 FPS, while this reader touches
  * 72 KB. The player doubles the picture, so the box mostly bought softness.
+ *
+ * uncached says the source is mapped VRAM, where every byte load is its own
+ * bus transaction (~70 cycles): pull each column in with 64-bit loads and
+ * sample from the cache instead. FCRAM sources are already cached and are
+ * read in place.
  */
 void fb_bgr8_gray4_quarter(uint8_t *dst, const uint8_t *src, uint32_t pitch,
-			   uint32_t cols)
+			   uint32_t cols, bool uncached)
 {
+	uint8_t column[240 * 3];
+
 	for (unsigned c = 0; c < cols; ++c, dst += 60, src += 2 * pitch) {
+		const uint8_t *pixels = src;
+
+		if (uncached) {
+			for (unsigned i = 0; i < sizeof column;
+			     i += sizeof(uint64_t)) {
+				uint64_t word;
+
+				memcpy(&word, src + i, sizeof word);
+				memcpy(column + i, &word, sizeof word);
+			}
+			pixels = column;
+		}
 		for (unsigned r = 0; r < 60; ++r) {
-			const uint8_t *a = src + 12 * r;
+			const uint8_t *a = pixels + 12 * r;
 			unsigned lo = quarter_y(a);
 			unsigned hi = quarter_y(a + 6);
 
@@ -390,13 +409,13 @@ static uint8_t mid_gray_pixel(const uint8_t *p, unsigned format)
  * this is the fallback for the formats a title may still pick.
  */
 void fb_to_gray4_quarter(uint8_t *dst, const uint8_t *src, uint32_t format,
-			 uint32_t pitch, uint32_t cols)
+			 uint32_t pitch, uint32_t cols, bool uncached)
 {
 	const unsigned bpp = format == FB_RGBA8 ? 4 : format == FB_BGR8 ? 3 : 2;
 
 	format &= 7u;
 	if (format == FB_BGR8) {
-		fb_bgr8_gray4_quarter(dst, src, pitch, cols);
+		fb_bgr8_gray4_quarter(dst, src, pitch, cols, uncached);
 		return;
 	}
 	if (format > FB_RGBA4)
