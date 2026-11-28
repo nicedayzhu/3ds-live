@@ -119,21 +119,13 @@ static bool checkSampledJpeg() {
         QByteArray jpeg;
         QBuffer buffer(&jpeg);
         if (!buffer.open(QIODevice::WriteOnly) || !small.save(&buffer, "JPEG", 95)) return false;
-        /* The player doubles the panel through cubic plus a light unsharp
-         * mask, so check the picture it produces rather than an exact bitmap:
-         * geometry, the red field, the blue corner block, and that the result
-         * is not a plain bilinear double. */
-        const QImage doubled = decode(jpeg, w);
-        if (doubled.size() != QSize(w, 240) || doubled.format() != QImage::Format_RGB888) return false;
-        const QColor field = doubled.pixelColor(w / 2, 120);
-        const QColor corner = doubled.pixelColor(3, 3);
-        if (field.red() < 150 || field.blue() > 80) return false;
-        if (corner.blue() <= field.blue() || corner.red() >= field.red()) return false;
-        const QImage bilinear = QImage::fromData(jpeg, "JPEG")
-                                    .scaled(w, 240, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                                    .convertToFormat(QImage::Format_RGB888);
-        if (bilinear.isNull() || doubled == bilinear) return false;
-        if (!decode(jpeg, w == 400 ? 320 : 400).isNull()) return false;
+        /* A half-size panel is only compatibility: older firmware sends one
+         * and the player doubles it so everything downstream sees 400x240. */
+        const auto expected = QImage::fromData(jpeg, "JPEG")
+                                  .scaled(w, 240, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                                  .convertToFormat(QImage::Format_RGB888);
+        if (expected.isNull() || decode(jpeg, w) != expected ||
+            !decode(jpeg, w == 400 ? 320 : 400).isNull()) return false;
     }
     return true;
 }

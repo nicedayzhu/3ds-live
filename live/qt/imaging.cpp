@@ -127,23 +127,13 @@ QImage decode(const QByteArray &wire, int w) {
     QImageReader reader(&buffer, "jpeg");
     const QSize panel(w, 240);
     if (!compact && (w == 400 || w == 320) && reader.size() == QSize(w / 2, 120)) {
-        // Half-size panels arrive decimated from the console (the Old 3DS
-        // quarter reader keeps one pixel in four).
+        // Current firmware sends the native 400x240 panel, which takes the
+        // path below untouched. Only older builds still send a half-size
+        // panel: double it so the canvas, recording and AI stages keep
+        // seeing 400x240.
         auto sampled = reader.read();
         if (sampled.isNull()) return {};
-        // A plain bilinear double is soft, and the console's reader keeps
-        // one-pixel detail that bilinear alone smears. Cubic plus a light
-        // unsharp mask keeps edges readable without turning it into a mosaic.
-        QImage rgb = sampled.convertToFormat(QImage::Format_RGB888);
-        QImage out(panel, QImage::Format_RGB888);
-        if (out.isNull()) return rgb;
-        cv::Mat src(rgb.height(), rgb.width(), CV_8UC3, rgb.bits(), rgb.bytesPerLine());
-        cv::Mat dst(out.height(), out.width(), CV_8UC3, out.bits(), out.bytesPerLine());
-        cv::resize(src, dst, dst.size(), 0, 0, cv::INTER_CUBIC);
-        cv::Mat soft;
-        cv::GaussianBlur(dst, soft, cv::Size(0, 0), 0.9);
-        cv::addWeighted(dst, 1.55, soft, -0.55, 0, dst);
-        return out;
+        return sampled.scaled(panel, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
     }
     if (reader.size() != panel)
         return {};
