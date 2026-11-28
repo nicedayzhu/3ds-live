@@ -112,15 +112,28 @@ static bool checkSampledJpeg() {
     for (int w : {400, 320}) {
         QImage small(w / 2, 120, QImage::Format_RGB888);
         small.fill(Qt::red);
-        small.setPixelColor(0, 0, Qt::blue);
+        /* A 6x6 block survives 4:2:0 chroma subsampling; one pixel does not. */
+        for (int y = 0; y < 6; ++y)
+            for (int x = 0; x < 6; ++x)
+                small.setPixelColor(x, y, Qt::blue);
         QByteArray jpeg;
         QBuffer buffer(&jpeg);
-        if (!buffer.open(QIODevice::WriteOnly) || !small.save(&buffer, "JPEG")) return false;
-        const auto expected = QImage::fromData(jpeg, "JPEG")
-                                  .scaled(w, 240, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                                  .convertToFormat(QImage::Format_RGB888);
-        if (expected.isNull() || decode(jpeg, w) != expected || !decode(jpeg, w == 400 ? 320 : 400).isNull())
-            return false;
+        if (!buffer.open(QIODevice::WriteOnly) || !small.save(&buffer, "JPEG", 95)) return false;
+        /* The player doubles the panel through cubic plus a light unsharp
+         * mask, so check the picture it produces rather than an exact bitmap:
+         * geometry, the red field, the blue corner block, and that the result
+         * is not a plain bilinear double. */
+        const QImage doubled = decode(jpeg, w);
+        if (doubled.size() != QSize(w, 240) || doubled.format() != QImage::Format_RGB888) return false;
+        const QColor field = doubled.pixelColor(w / 2, 120);
+        const QColor corner = doubled.pixelColor(3, 3);
+        if (field.red() < 150 || field.blue() > 80) return false;
+        if (corner.blue() <= field.blue() || corner.red() >= field.red()) return false;
+        const QImage bilinear = QImage::fromData(jpeg, "JPEG")
+                                    .scaled(w, 240, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                                    .convertToFormat(QImage::Format_RGB888);
+        if (bilinear.isNull() || doubled == bilinear) return false;
+        if (!decode(jpeg, w == 400 ? 320 : 400).isNull()) return false;
     }
     return true;
 }
@@ -183,8 +196,20 @@ static bool checkSpanFallback(const QDir &models) {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     configureOpenCV();
-    if (!checkLayout() || !checkJpegDetail() || !checkSampledJpeg() || !checkTileWire() || !checkGrayWire() || !checkMidGray())
-        return 1;
+    /* Name the failing check: a silent exit code costs a rebuild to read. */
+    const struct { const char *name; bool ok; } checks[] = {
+        {"layout", checkLayout()},
+        {"jpeg-detail", checkJpegDetail()},
+        {"sampled-jpeg", checkSampledJpeg()},
+        {"tile-wire", checkTileWire()},
+        {"gray-wire", checkGrayWire()},
+        {"mid-gray", checkMidGray()},
+    };
+    for (const auto &check : checks)
+        if (!check.ok) {
+            fprintf(stderr, "test_picture: %s failed\n", check.name);
+            return 1;
+        }
     if (argc == 1)
         return 0;
     const auto args = app.arguments();
