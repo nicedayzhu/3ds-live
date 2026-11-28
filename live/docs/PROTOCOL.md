@@ -133,3 +133,55 @@ For a timestamp-aligned comparison use the deltas of the sender's media IPv4 byt
 The receiver returns `R3FB` (28 bytes) with six uint32 fields after the tag: session, feedback sequence, received video packets, complete screen count, incomplete screen count and relative arrival-delay growth in milliseconds. The handheld counts feedback from the active receiver. Qt adjusts its requested rate using observed stream quality when adaptive rate is selected.
 
 Earlier sender formats remain readable by Qt, including single-screen `R3LP` and `R3ST` status. Qt also understands optional `R13S` diagnostic counters and `R15S` / `R15P` / `R15F` upper-priority streams from those sender versions.
+
+### Old 3DS native grayscale JPEG (R28)
+
+The Old 3DS has exactly one video format: a complete single-component
+baseline JPEG of the top screen, at a target of 30 FPS within 600000 B/s.
+Current firmware box-filters the panel to 200 × 120 (every second LCD column,
+each 2 × 2 block averaged into one sample) because the console cannot read,
+encode and send the native 400 × 240 frame inside one 33 ms period, and the
+player doubles the picture with bilinear scaling. A 400 × 240 single-component
+JPEG from an older build is still accepted. There is no lower screen, no audio
+and no second codec, so the sender needs no format selection from the receiver.
+
+The handheld offers `R28S` in its periodic status burst; a compatible player
+answers `R28A`. Both are 12 bytes: the four-byte tag, the little-endian
+session ID and version 1. Streaming does **not** wait for the acknowledgement
+— a lost `R28A` would otherwise delay the first frame, and no fallback format
+exists. The offer only lets the player label the stream.
+
+`R28P` data and `R28F` parity use the **36-byte** split media header: session,
+sequence, capture timestamp in µs, upper-panel size, lower-panel size (always
+zero), fragment index, target frame rate, and a final word for the lower-panel
+capture timestamp. Because there is no lower panel that last word must be zero —
+receivers reject a top-only datagram whose last word is non-zero, so the payload
+always starts at byte 36. The frame is "complete" once every data fragment
+arrives; parity is only used for repair, never for completion.
+The payload is split into 1168-byte data fragments; two XOR stripes cover the
+even and odd data indices, zero-padded on the last fragment. Any single
+missing fragment is recoverable from its partner and parity, so the receiver
+never needs selective repair for this stream.
+
+The encoder packs two four-bit luma samples per byte and encodes 8 × 8 blocks
+with restart markers per MCU row. A quarter panel is 200 × 120 with a 6144-byte
+payload target, about 7 kB per frame on the wire including fragments, headers
+and parity — roughly 200 kB/s at 30 FPS, well inside the 600000 B/s cap. The
+12848-byte hard limit (eleven data fragments plus two parity fragments) is
+never approached. The quality ceiling is 80: the four-bit source has 16 levels,
+and a higher setting only spends bits on the block transform of those steps.
+
+A receiver that understands `R28P` should present a 400 × 240 canvas rather
+than reserving a blank lower half, and must accept both the 400 × 240 and the
+200 × 120 geometry (a 12-byte SOF0 segment, 8-bit precision, one component).
+`R7ST` (76 bytes) reports the mode: word 16 carries 600000 and word 17 carries
+`1 << 30`.
+
+### Explicit end of a stream
+
+When the sender worker exits with a media peer, it sends a 12-byte `R33E`
+datagram from the active media socket, with the little-endian session and
+version 1. The receiver matches the established session, sender address and
+port before ending that stream. A duplicate is harmless. The receiver keeps
+its last image and session diagnostics until the next session starts.
+Legacy peers and lost end notices use the existing idle timeout.

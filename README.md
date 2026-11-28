@@ -4,8 +4,8 @@
 
 <h1 align="center">3DS Live</h1>
 
-<p align="center">把 New Nintendo 3DS 的上下屏和游戏立体声，无线投到 Windows 电脑上。</p>
-<p align="center"><img src="docs/images/platforms.svg" width="392" alt="支持 New 3DS 系列掌机和 Windows x64，项目采用 MIT 许可"></p>
+<p align="center">把 Nintendo 3DS 的上下屏无线投到 Windows 电脑上，可选游戏立体声。</p>
+<p align="center"><img src="docs/images/platforms.svg" width="392" alt="支持 Nintendo 3DS 系列掌机和 Windows x64，项目采用 MIT 许可"></p>
 <p align="center"><a href="INSTALL.md">安装与首次投屏</a> · <a href="live/qt/README.md">播放器操作</a></p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 
 ## 第一次投屏
 
-需要已启用 Luma3DS 外部系统模块的 **New 3DS、New 3DS XL 或 New 2DS XL**，以及一台 **Windows x64** 电脑。掌机连 Wi-Fi，电脑可以用网线或 Wi-Fi 接入同一路由器。
+需要已启用 Luma3DS 外部系统模块的掌机，以及一台 **Windows x64** 电脑。New 3DS、New 3DS XL 和 New 2DS XL 默认双屏 30 FPS 并开启声音。Old 3DS、Old 3DS XL 和 2DS 只传上屏灰度画面：掌机按 200×120 采样（每 2×2 像素平均），播放器放大回 400×240，目标 30 FPS，带宽上限 0.60 MB/s，关闭声音。掌机连 Wi-Fi，电脑可以用网线或 Wi-Fi 接入同一路由器。
 
 1. **电脑上打开播放器。** 完整解压发布包，双击 `Windows/3DS-Live.exe`。
 2. **掌机上打开 3DS Live。** 使用 Homebrew Launcher 时复制包内 `SD/3ds/` 下的程序；想从 HOME 菜单打开则安装 `3ds-live.cia`。两种方式都已内置直播模块。
@@ -36,7 +36,7 @@
 《马力欧卡丁车 7》比赛中，上屏看赛道，下屏看排名、道具和对手位置。左图是掌机传出的原尺寸双屏，右图是另一段真机比赛在播放器中的回放。
 
 - **双屏与声音。** 可以同时看上屏动作和下屏地图，在电脑上听游戏立体声。掌机或电脑更换局域网 IP 后会重新连接。
-- **画质与流畅度。** 运动游戏可从均衡档的 Q70、30 FPS、固定 2 MB/s 起步，静态文字和细纹理可试高清档的 Q80。JPEG 质量、目标帧率和带宽都能单独选择。PC 端可按需开启 FBCNN 去块、2× 超分或补帧。[播放器操作说明](live/qt/README.md)
+- **画质与流畅度。** New 3DS 上的运动游戏可从均衡档的 Q70、30 FPS、固定 2 MB/s 起步，静态文字和细纹理可试高清档的 Q80。JPEG 质量、目标帧率和带宽都能单独选择。PC 端可按需开启 FBCNN 去块、2× 超分或补帧。[播放器操作说明](live/qt/README.md)
 - **录制与直播。** 按 **Ctrl+R** 可在电脑上保存 MP4。要将画面接入 OBS，可以通过现有 RTSP 服务输出。
 
 ## 致谢与许可 · Credits
