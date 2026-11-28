@@ -4,6 +4,7 @@
 #include "live_gray_fast.h"
 #include "live_jpeg.h"
 #include "live_pair.h"
+#include "live_wire.h"
 #include <QtEndian>
 #include <algorithm>
 #include <chrono>
@@ -377,9 +378,9 @@ std::optional<quint32> Assembler::acknowledgedReference() const {
     return references.back().seq;
 }
 bool Assembler::restorePanel(Partial &part, int screen, QByteArray &panel, Pair &update) {
-    const bool key = panel.startsWith("R17K");
-    const bool dictionary = panel.startsWith("R20D");
-    if (!key && !dictionary && !panel.startsWith("R17D")) return true;
+    const bool key = panel.startsWith(LIVE_TAG_ROW_KEY);
+    const bool dictionary = panel.startsWith(LIVE_TAG_DICT_DELTA);
+    if (!key && !dictionary && !panel.startsWith(LIVE_TAG_ROW_DELTA)) return true;
     const int width = screen ? 320 : 400;
     if (!rowReuse || !part.combined || part.bottomPts || panel.size() < 8 ||
         qFromLittleEndian<quint16>(panel.constData() + 6) != width) {
@@ -394,7 +395,7 @@ bool Assembler::restorePanel(Partial &part, int screen, QByteArray &panel, Pair 
             return false;
         }
         part.keyRows[screen] = rows;
-        memcpy(panel.data(), "R8J1", 4);
+        memcpy(panel.data(), LIVE_TAG_COMPACT_JPEG, 4);
         return true;
     }
     if (panel.size() < LIVE_JPEG_DELTA_HEADER) {
@@ -429,7 +430,7 @@ bool Assembler::restorePanel(Partial &part, int screen, QByteArray &panel, Pair 
         const int decoded = LZ4_decompress_safe_usingDict(panel.constData() + 20, inner.data(), outerBytes - 20,
             int(inner.size()), original.constData() + original.size() - dictBytes, dictBytes);
         decodeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
-        if (decoded != inner.size() || !inner.startsWith("R17D") ||
+        if (decoded != inner.size() || !inner.startsWith(LIVE_TAG_ROW_DELTA) ||
             memcmp(inner.constData() + 4, panel.constData() + 4, 8)) { ++rowInvalid; return false; }
         panel = std::move(inner);
         bytes = reinterpret_cast<const uint8_t *>(panel.constData());
@@ -495,19 +496,50 @@ std::optional<Pair> Assembler::feed(QByteArrayView b, qint64 now) {
     if (b.size() < 32)
         return bad();
     const auto magic = b.first(4);
-    const bool retry = magic == "R19P";
-    const bool wide = magic == "R28W" || magic == "R28Y";
-    const auto gray = magic == "R32P" || magic == "R32F" ? GrayFormat::Fast
-                    : magic == "R31P" || magic == "R31F" ? GrayFormat::Mid
-                    : wide ? GrayFormat::WideJpeg
-                    : magic == "R28P" || magic == "R28F" ? GrayFormat::NativeJpeg
-                    : magic == "R27P" || magic == "R27F" ? GrayFormat::NativeTile
-                    : magic == "R26P" || magic == "R26F" ? GrayFormat::SmoothTile : GrayFormat::None;
-    bool split = gray != GrayFormat::None || magic == "R15P" || magic == "R15F";
-    bool old = magic == "R3LP", shared = split || retry || magic == "R10P" || magic == "R10F",
-         fec = magic == "R10F" || magic == "R15F" || magic == "R26F" || magic == "R27F" || magic == "R28F" || magic == "R28Y" || magic == "R31F" || magic == "R32F" || magic == "R3F2";
-    if (!old && !shared && magic != "R3P2" && magic != "R3F2")
+    // Every media tag this assembler accepts, with the shape its datagrams
+    // take. The classification used to be a chain of string comparisons, where
+    // adding a format meant editing five booleans in the middle of a
+    // 300-column line and forgetting one silently dropped the datagram. The
+    // table keeps that knowledge in one place.
+    struct MediaTag {
+        const char *tag;
+        GrayFormat gray;
+        bool split;  // 36-byte header: the split form also carries the lower timestamp
+        bool shared; // one payload covers both screens
+        bool fec;    // parity stripe: fixed chunk, index selects the stripe
+        bool old;    // first-generation single-screen stream
+        bool retry;  // repair answer to a R19N request
+    };
+    static constexpr MediaTag tags[] = {
+        {LIVE_TAG_PAIR_DATA, GrayFormat::None, false, true, false, false, false},
+        {LIVE_TAG_PAIR_PARITY, GrayFormat::None, false, true, true, false, false},
+        {LIVE_TAG_SINGLE_DATA, GrayFormat::None, false, false, false, false, false},
+        {LIVE_TAG_SINGLE_PARITY, GrayFormat::None, false, false, true, false, false},
+        {LIVE_TAG_LEGACY_PAIR_DATA, GrayFormat::None, false, false, false, true, false},
+        {LIVE_TAG_REPAIR_DATA, GrayFormat::None, false, true, false, false, true},
+        {LIVE_TAG_TOP_TILE_DATA, GrayFormat::None, true, true, false, false, false},
+        {LIVE_TAG_TOP_TILE_PARITY, GrayFormat::None, true, true, true, false, false},
+        {LIVE_TAG_SMOOTH_TILE_DATA, GrayFormat::SmoothTile, true, true, false, false, false},
+        {LIVE_TAG_SMOOTH_TILE_PARITY, GrayFormat::SmoothTile, true, true, true, false, false},
+        {LIVE_TAG_NATIVE_TILE_DATA, GrayFormat::NativeTile, true, true, false, false, false},
+        {LIVE_TAG_NATIVE_TILE_PARITY, GrayFormat::NativeTile, true, true, true, false, false},
+        {LIVE_TAG_GRAY_DATA, GrayFormat::NativeJpeg, true, true, false, false, false},
+        {LIVE_TAG_GRAY_PARITY, GrayFormat::NativeJpeg, true, true, true, false, false},
+        {LIVE_TAG_GRAY_WIDE_DATA, GrayFormat::WideJpeg, true, true, false, false, false},
+        {LIVE_TAG_GRAY_WIDE_PARITY, GrayFormat::WideJpeg, true, true, true, false, false},
+        {LIVE_TAG_GRAY_MID_DATA, GrayFormat::Mid, true, true, false, false, false},
+        {LIVE_TAG_GRAY_MID_PARITY, GrayFormat::Mid, true, true, true, false, false},
+        {LIVE_TAG_GRAY_FAST_DATA, GrayFormat::Fast, true, true, false, false, false},
+        {LIVE_TAG_GRAY_FAST_PARITY, GrayFormat::Fast, true, true, true, false, false},
+    };
+    const MediaTag *tag = nullptr;
+    for (const auto &entry : tags)
+        if (magic == entry.tag) tag = &entry;
+    if (!tag)
         return bad();
+    const bool retry = tag->retry, wide = tag->gray == GrayFormat::WideJpeg, split = tag->split,
+               shared = tag->shared, old = tag->old, fec = tag->fec;
+    const auto gray = tag->gray;
     auto sn = word(b, 0), seq = word(b, 1), pts = word(b, 2), a = word(b, 3), z = word(b, 4), off = word(b, 5),
          hz = word(b, 6);
     if ((split && b.size() < 36) || !live_media_fps_flag(hz) ||
@@ -553,7 +585,7 @@ std::optional<Pair> Assembler::feed(QByteArrayView b, qint64 now) {
         if (f.total != size || f.count != n)
             return {};
         auto panel = f.join();
-        if (panel.startsWith("R20D")) return bad();
+        if (panel.startsWith(LIVE_TAG_DICT_DELTA)) return bad();
         previous[sc] = std::move(panel);
         Pair update{sn, seq, pts, {}, int(hz)};
         update.screens[sc] = previous[sc];
