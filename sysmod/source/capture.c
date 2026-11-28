@@ -361,7 +361,8 @@ static bool native_dma_frame(u8 *dst, u32 addr, u32 span, u32 format,
 			}
 		}
 		u64 sample = svcGetSystemTick();
-		fb_to_gray4_native(dst + x * 120, g->pixels, format, n, pitch);
+		fb_to_gray4_half(dst + x * 60, g->pixels, format, pitch, n,
+				 false);
 		*sample_ticks += svcGetSystemTick() - sample;
 		x += n;
 	}
@@ -392,25 +393,39 @@ static bool native_direct_frame(u8 *dst, u32 address, u32 format, u32 pitch,
 		if (!current(generation))
 			return false;
 		unsigned n = 400 - x < 8 ? 400 - x : 8;
-		if ((format & 7u) == FB_BGR8)
-			fb_bgr8_gray4_native_staged(dst + x * 120,
-						    src + x * pitch, pitch, n);
-		else
-			fb_to_gray4_native(dst + x * 120, src + x * pitch,
-					   format, n, pitch);
+		fb_to_gray4_half(dst + x * 60, src + x * pitch, format, pitch,
+				 n, true);
 	}
 	return true;
 }
 
 /*
- * Reader for the native top screen: 400x240 four-bit luma, 120 bytes per
- * column with the lower row of each pair in the low nibble. An FCRAM
- * framebuffer is copied in groups by DMA; mapped VRAM is read in place.
+ * Reader for the top screen: a 400x120 four-bit frame, every column and every
+ * second row, 60 bytes a column with the upper sample in the low nibble. An
+ * FCRAM framebuffer is copied in groups by DMA; mapped VRAM is read in place.
  * Cancellation (HOME, stop, format change) aborts the frame instead of
  * publishing a torn one.
  */
+/*
+ * Start a capture on a fresh field. A read that crosses a flip mixes two
+ * framebuffers, which is what the user saw as ripples across a still screen;
+ * waiting for the swap costs at most a few milliseconds and keeps the whole
+ * read inside the 16.7 ms the display shows one buffer.
+ */
+static void align_to_flip(const volatile u32 *lcd)
+{
+	const u32 before = lcd[0x78 / 4] & 1u;
+	const u64 deadline = svcGetSystemTick() + SYSCLOCK_ARM11 / 250;
+
+	while (svcGetSystemTick() < deadline) {
+		if ((lcd[0x78 / 4] & 1u) != before)
+			return;
+		svcSleepThread(20000);
+	}
+}
+
 bool small_capture_gray_top(u8 *gray, u32 generation, bool (*current)(u32),
-			    bool *vram, bool *native)
+			    bool *vram)
 {
 	const volatile u32 *lcd = (const volatile u32 *)0x1EF00400u;
 	const u32 mode = lcd[0x70 / 4], stride = lcd[0x90 / 4];
@@ -421,10 +436,6 @@ bool small_capture_gray_top(u8 *gray, u32 generation, bool (*current)(u32),
 	const bool mapped_vram = in_vram(address);
 	if (vram)
 		*vram = mapped_vram;
-	/* Only a DMA copy is fast enough to keep the whole panel; reading
-	 * mapped VRAM in place has to settle for the quarter panel. */
-	if (native)
-		*native = !mapped_vram && (format & 7u) == FB_BGR8;
 	if (format > 4 || stride < row_bytes ||
 	    stride > LIVE_CAPTURE_MAX_STRIDE)
 		return false;
@@ -443,12 +454,12 @@ bool small_capture_gray_top(u8 *gray, u32 generation, bool (*current)(u32),
 		s->wide_frames++;
 	bool copied = false;
 	/*
-	 * A mapped VRAM framebuffer is read in place: 72 KB of quarter-frame
-	 * samples at the ~13 MB/s the VRAM bridge serves costs about 6 ms,
-	 * whereas a DMA of the whole 288 KB frame still pays that bus time.
-	 * FCRAM is the other way round (the application's mapping is not ours
-	 * to read), so those frames are copied by DMA and sampled from FCRAM.
+	 * FCRAM is copied through DMA (the application's mapping is not ours
+	 * to read); a mapped VRAM framebuffer is read in place, one staged
+	 * column at a time. Both start just after a flip so the copy stays
+	 * inside one displayed field.
 	 */
+	align_to_flip(lcd);
 	if (!mapped_vram)
 		copied = native_dma_frame(gray, address, span, format,
 					  row_bytes, pitch, columns, generation,

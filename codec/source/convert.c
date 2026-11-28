@@ -425,6 +425,62 @@ static uint8_t mid_gray_pixel(const uint8_t *p, unsigned format)
 						: 1);
 }
 
+/* Half-height column: every second LCD row, two samples a byte. */
+static inline void gray_bgr_half_column(uint8_t *dst, const uint8_t *s)
+{
+	for (unsigned r = 0; r < 60; ++r) {
+		const uint8_t *a = s + 12 * r;
+		unsigned lo = gray_mix(a[2] >> 4, a[1] >> 4, a[0] >> 4);
+		unsigned hi = gray_mix(a[8] >> 4, a[7] >> 4, a[6] >> 4);
+
+		dst[r] = (uint8_t)(lo | hi << 4);
+	}
+}
+
+/*
+ * Half-height panel reader: every LCD column, every second row. A whole
+ * 400x240 frame is 288 KB, which the VRAM bridge cannot deliver inside one
+ * 16.7 ms display field, so a full read always crosses a flip and tears the
+ * picture. Half the rows fit, and the player doubles the height again.
+ * uncached stages each column with 64-bit loads for mapped VRAM; FCRAM is
+ * already cached.
+ */
+void fb_to_gray4_half(uint8_t *dst, const uint8_t *src, uint32_t format,
+		      uint32_t pitch, uint32_t cols, bool uncached)
+{
+	const unsigned bpp = format == FB_RGBA8 ? 4 : format == FB_BGR8 ? 3 : 2;
+	uint8_t column[240 * 3];
+
+	format &= 7u;
+	for (unsigned c = 0; c < cols; ++c, dst += 60, src += pitch) {
+		const uint8_t *pixels = src;
+
+		if (format == FB_BGR8) {
+			if (uncached) {
+				for (unsigned i = 0; i < sizeof column;
+				     i += sizeof(uint64_t)) {
+					uint64_t word;
+
+					memcpy(&word, src + i, sizeof word);
+					memcpy(column + i, &word, sizeof word);
+				}
+				pixels = column;
+			}
+			gray_bgr_half_column(dst, pixels);
+			continue;
+		}
+		if (format > FB_RGBA4)
+			continue;
+		for (unsigned r = 0; r < 60; ++r) {
+			const uint8_t *a = pixels + (4 * r) * bpp;
+			unsigned lo = mid_gray_pixel(a, format);
+			unsigned hi = mid_gray_pixel(a + 2 * bpp, format);
+
+			dst[r] = (uint8_t)(lo | hi << 4);
+		}
+	}
+}
+
 /*
  * Quarter reader for any framebuffer format: every second pixel, one four-bit
  * luma sample. BGR8 has its own loop above because every game reaches it;

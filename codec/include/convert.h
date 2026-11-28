@@ -73,6 +73,11 @@ void fb_to_gray4_quarter(uint8_t *dst, const uint8_t *src, uint32_t format,
  * transactions per pixel. */
 void fb_bgr8_gray4_native_staged(uint8_t *dst, const uint8_t *src,
 				 uint32_t pitch, uint32_t cols);
+/* Half-height panel: every column, every second row, two samples a byte. dst
+ * receives 60 bytes a column, so 400 columns fill LIVE_GRAY_HALF_BYTES.
+ * uncached stages each column with 64-bit loads for mapped VRAM. */
+void fb_to_gray4_half(uint8_t *dst, const uint8_t *src, uint32_t format,
+		      uint32_t pitch, uint32_t cols, bool uncached);
 
 /* One column of `rows` pixels to RGB565 (step 1). Returns 0 for an unknown
  * format. */

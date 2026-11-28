@@ -951,6 +951,17 @@ size_t live_jpeg_encode_gray4_quarter(const uint8_t *packed, unsigned quality,
 			    keep_row, generation, limited_blocks, 15, 25);
 }
 
+/* Half-height panel: every LCD column, every second row. */
+size_t live_jpeg_encode_gray4_half(const uint8_t *packed, unsigned quality,
+				   uint8_t *out, size_t cap,
+				   bool (*keep_row)(uint32_t),
+				   uint32_t generation,
+				   unsigned *limited_blocks)
+{
+	return encode_gray4(packed, NULL, NULL, NULL, quality, out, cap,
+			    keep_row, generation, limited_blocks, 15, 50);
+}
+
 size_t live_jpeg_encode_gray4_bands(uint32_t scratch[LIVE_GRAY_BAND_WORDS],
 				    LiveGrayReadBand read_band, void *context,
 				    unsigned quality, uint8_t *out, size_t cap,

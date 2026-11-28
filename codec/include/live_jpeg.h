@@ -20,6 +20,11 @@
  * higher quality than the native path: the 6144-byte target is 184 kB/s at
  * 30 FPS, well inside the 600000 B/s cap, and the 12848-byte cap (eleven data
  * fragments plus two parity fragments) is never approached in practice. */
+/* Half-height panel: 400x120, every LCD column and every second row. A
+ * 400x240 frame is 288 KB, more than the VRAM bridge can deliver inside one
+ * 16.7 ms display field (about 234 KB at the measured 14 MB/s); half the rows
+ * fit with room to spare, so a capture always stays inside one field. */
+#define LIVE_GRAY_HALF_BYTES (400u * 120u / 2u)
 #define LIVE_GRAY_QUARTER_BYTES (200u * 120u / 2u)
 /* Native frame size: the Old 3DS streams the whole top screen again now that
  * capture and encoding run on different cores. */
@@ -80,6 +85,13 @@ size_t live_jpeg_encode_gray4_quarter(const uint8_t *packed, unsigned quality,
 				      bool (*keep_row)(uint32_t),
 				      uint32_t generation,
 				      unsigned *limited_blocks);
+/* Half-height 400x120 panel from the same packing: 50 columns of 15 block
+ * rows, 60 bytes a column. */
+size_t live_jpeg_encode_gray4_half(const uint8_t *packed, unsigned quality,
+				   uint8_t *out, size_t cap,
+				   bool (*keep_row)(uint32_t),
+				   uint32_t generation,
+				   unsigned *limited_blocks);
 
 /*
  * Optional microsecond clock for the per-block diagnostics. NULL disables the
