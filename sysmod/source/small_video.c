@@ -350,13 +350,15 @@ bool small_video_encoder_start(void)
 	memset(stage.jobs, 0, sizeof stage.jobs);
 	__atomic_store_n(&encoder_stopping, false, __ATOMIC_RELEASE);
 	/*
-	 * The system core runs our own main loop and the system services; it
-	 * has about a third of itself idle in Mario Kart 7, which is what the
-	 * encoder needs. Stay below the services so saves and HOME keep their
-	 * turn.
+	 * The system core runs the HOME Menu applet and every system service.
+	 * At 0x30 the encoder split that core evenly with them and the HOME
+	 * screen became sluggish; 0x3c puts it below all of them, and the idle
+	 * time the core has left is still far more than the ~14 ms a frame the
+	 * encoder needs. A frame lost while HOME renders its own screen costs
+	 * nothing.
 	 */
 	gray_encoder =
-	    threadCreate(gray_encoder_main, NULL, 8 * 1024, 0x30, 0, false);
+	    threadCreate(gray_encoder_main, NULL, 8 * 1024, 0x3c, 0, false);
 	return gray_encoder != NULL;
 }
 
