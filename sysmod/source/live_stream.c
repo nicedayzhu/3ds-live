@@ -5,12 +5,18 @@
 #include "live_audio_sender.h"
 #include "live_control.h"
 #include "live_stats.h"
+#ifdef LIVE_SMALL_MEMORY
+#include "hotkey_watch.h"
+#include "session_report.h"
+#include "small_video.h"
+#endif
 #include "live_status.h"
 #include "live_net.h"
 #include "live_row.h"
 #include "live_r20.h"
 #include "live_repair_tx.h"
 #include "buffers.h"
+#include "small_memory.h"
 #include "capture.h"
 #include "live_timing.h"
 #include "pending_queue.h"
@@ -100,16 +106,41 @@ void live_set_capture_paused(bool paused)
 			 __ATOMIC_RELEASE);
 	LightLock_Unlock(&stream.runtime.lock);
 }
-bool live_requested(void)
+bool live_requested(bool old_model, bool resume)
 {
 	struct live_config config;
 
 	if (stream.runtime.worker)
 		return stream.settings.enabled;
 
-	if (!live_config_load(&config, LIVE_CONFIG_PATH))
+	if (!live_config_load(&config, LIVE_CONFIG_PATH, old_model))
 		return false;
 
+	/*
+	 * Only the small module runs the Old 3DS capture worker. A New 3DS
+	 * module installed on old hardware keeps the parallel encoder path;
+	 * the launcher's quota check is what prevents that install.
+	 */
+#ifdef LIVE_SMALL_MEMORY
+	if (!resume)
+		stream.settings.old_model = old_model;
+#else
+	stream.settings.old_model = false;
+	(void)resume;
+#endif
+	if (stream.settings.old_model) {
+		/*
+		 * The gray path has one fixed frame shape: top screen only,
+		 * no compaction, no repair, no audio. The rate stays a cap so
+		 * a lower value in live.ini still applies.
+		 */
+		config.fps = LIVE_OLD_FPS;
+		if (config.rate > LIVE_OLD_MAX_RATE)
+			config.rate = LIVE_OLD_MAX_RATE;
+		config.audio_enabled = false;
+		config.combined_fec = true;
+		config.compact_jpeg = false;
+	}
 	stream.settings.enabled = config.enabled;
 	stream.settings.compact_jpeg = config.compact_jpeg;
 	stream.settings.audio_enabled = config.audio_enabled;
@@ -129,6 +160,11 @@ bool live_requested(void)
 		stream.settings.enabled = false;
 
 	return stream.settings.enabled;
+}
+
+u32 live_screen_mask(void)
+{
+	return __atomic_load_n(&stream.settings.screen_mask, __ATOMIC_RELAXED);
 }
 
 u32 live_fps(void)
@@ -266,6 +302,9 @@ void reset_peer_config(void)
 	stream.settings.config_sequence = 0;
 	LightLock_Lock(&stream.runtime.lock);
 	stream.r20.last_ack = 0;
+#ifdef LIVE_SMALL_MEMORY
+	stream.counters.top_capture.gray_jpeg_last_quality = 0;
+#endif
 	if (stream.row.enabled)
 		row_peer(false, false);
 	else {
@@ -275,8 +314,36 @@ void reset_peer_config(void)
 	LightLock_Unlock(&stream.runtime.lock);
 }
 
+#ifdef LIVE_SMALL_MEMORY
+void live_note_display_event(u32 notification)
+{
+	if (!stream.settings.old_model)
+		return;
+	u32 i = stream.counters.display_event_count++;
+	if (i >= LIVE_GRAY_DISPLAY_EVENTS)
+		return;
+	LightLock_Lock(&stream.runtime.lock);
+	stream.counters.display_events[i] = (struct live_gray_display_event){
+	    .elapsed_ms = (svcGetSystemTick() - stream.runtime.started) * 1000 /
+			  SYSCLOCK_ARM11,
+	    .last_seq = stream.runtime.sequence,
+	    .notification = notification,
+	};
+	LightLock_Unlock(&stream.runtime.lock);
+}
+#endif
+
 static void stream_reset(void)
 {
+#ifdef LIVE_SMALL_MEMORY
+	memset(stream.counters.top_started, 0,
+	       sizeof stream.counters.top_started);
+	memset(stream.counters.top_completed, 0,
+	       sizeof stream.counters.top_completed);
+	memset(stream.counters.gray_windows, 0,
+	       sizeof stream.counters.gray_windows);
+	stream.counters.display_event_count = 0;
+#endif
 	stream.runtime.packet_report = (LivePacketReport){0};
 	__atomic_store_n(&stream.runtime.capture_paused, false,
 			 __ATOMIC_RELEASE);
@@ -287,6 +354,7 @@ static void stream_reset(void)
 	memset(stream.counters.max_us, 0, sizeof stream.counters.max_us);
 	memset(stream.counters.max_bytes, 0, sizeof stream.counters.max_bytes);
 	memset(stream.counters.sum_us, 0, sizeof stream.counters.sum_us);
+	stream.counters.top_capture = (struct live_top_capture_stats){0};
 	memset(stream.counters.convert_count, 0,
 	       sizeof stream.counters.convert_count);
 	memset(stream.counters.convert_max_us, 0,
@@ -320,7 +388,8 @@ static void stream_reset(void)
 	stream.settings.quality_target = 0;
 	stream.settings.quality = 60;
 	stream.settings.spare = 0;
-	stream.settings.screen_mask = 3;
+	/* The gray path has exactly one panel; the pair path starts dual. */
+	stream.settings.screen_mask = stream.settings.old_model ? 1 : 3;
 	stream.runtime.payload_control = (LivePayloadControl){.percent = 100};
 	stream.counters.compact_saved_bytes = 0;
 	stream.counters.compact_frames = stream.counters.compact_fallbacks = 0;
@@ -357,11 +426,13 @@ static void stream_reset(void)
 	__atomic_store_n(&stream.net.media_ready, false, __ATOMIC_RELEASE);
 	live_net_report_init();
 	queue_network_report();
-	live_flush_network_report(true);
 }
 
 static int stream_open_resources(void *(*allocate)(u32 bytes))
 {
+#ifdef LIVE_SMALL_MEMORY
+	const u32 socBytes = LIVE_SMALL_SOC_BYTES;
+#else
 	for (unsigned i = 0; i < 2; i++) {
 		live_jpeg_reset(i);
 		stream.buffers.raw_bytes[i] =
@@ -380,30 +451,39 @@ static int stream_open_resources(void *(*allocate)(u32 bytes))
 			return -7;
 		}
 	}
-	u32 *socStorage = allocate(SOC_ARENA_BYTES);
+	const u32 socBytes =
+	    stream.settings.old_model ? 256u * 1024u : SOC_ARENA_BYTES;
+#endif
+	u32 *socStorage = allocate(socBytes);
 	if (!socStorage) {
 		live_stop();
 		return -7;
 	}
-	Result rc = socInit(socStorage, SOC_ARENA_BYTES);
+	Result rc = socInit(socStorage, socBytes);
 	if (R_FAILED(rc)) {
 		live_stop();
 		return rc;
 	}
 	stream.runtime.soc_ready = true;
+#ifdef LIVE_SMALL_MEMORY
+	stream.runtime.encoder_cores[0] = stream.runtime.encoder_cores[1] = 1;
+#else
 	/* DMA buffers are mapped later when the LCD modes become known.
 	 * Leave room for both at maximum stride before taking any
 	 * optional memory. */
 	const u32 rowPages = (2 * sizeof(*stream.row.banks) + 4095u) & ~4095u;
-	if (stream.settings.compact_jpeg &&
+	if (!stream.settings.old_model && stream.settings.compact_jpeg &&
 	    live_pages_available(rowPages + LIVE_CAPTURE_MAX_DMA_BYTES))
 		stream.row.banks = allocate(rowPages);
-	for (int i = 1; i >= 0; i--) {
-		stream.runtime.encoder_cores[i] = i + 2;
+	/* Old 3DS encodes both screens on the same core and worker. */
+	stream.runtime.encoder_cores[1] = 1;
+	for (int i = stream.settings.old_model ? 0 : 1; i >= 0; i--) {
+		stream.runtime.encoder_cores[i] =
+		    stream.settings.old_model ? 1 : i + 2;
 		stream.runtime.encoders[i] =
 		    threadCreate(encoder, (void *)(uintptr_t)i, 8192, 0x3E,
 				 stream.runtime.encoder_cores[i], false);
-		if (!stream.runtime.encoders[i]) {
+		if (!stream.runtime.encoders[i] && !stream.settings.old_model) {
 			stream.runtime.encoder_cores[i] = 1;
 			stream.runtime.encoders[i] =
 			    threadCreate(encoder, (void *)(uintptr_t)i, 8192,
@@ -414,6 +494,7 @@ static int stream_open_resources(void *(*allocate)(u32 bytes))
 			return -6;
 		}
 	}
+#endif
 	stream.runtime.worker =
 	    threadCreate(sender, NULL, 16384, 0x3E, 1, false);
 	if (!stream.runtime.worker) {
@@ -433,7 +514,9 @@ Result live_start(void *(*allocate)(u32 bytes))
 		LightLock_Init(&stream.runtime.raw_locks[i]);
 	for (unsigned i = 0; i < 3; i++)
 		LightEvent_Init(&stream.runtime.events[i], RESET_ONESHOT);
+	LightEvent_Init(&stream.runtime.sender_wake, RESET_ONESHOT);
 	stream.runtime.started = svcGetSystemTick();
+	stream.runtime.stop_requested = 0;
 	stream.runtime.stopping = false;
 	stream.runtime.job_done = 1;
 	stream.pending = (LivePendingQueue){0};
@@ -442,11 +525,28 @@ Result live_start(void *(*allocate)(u32 bytes))
 	stream_reset();
 	return stream_open_resources(allocate);
 }
-static void stream_write_stats(bool timing_saved)
+
+static bool stream_write_stats(bool timing_saved)
 {
 	char network_text[LIVE_NET_REPORT_BYTES];
 	size_t network_bytes;
 	struct live_stats stats = {
+#ifdef LIVE_SMALL_MEMORY
+	    .stop_to_stats_ms =
+		(svcGetSystemTick() - stream.runtime.stop_requested) * 1000 /
+		SYSCLOCK_ARM11,
+	    .hotkey_sample_to_action_us = stream.runtime.hotkey_us,
+	    .hotkey_max_us = stream.runtime.hotkey_max,
+	    .hotkey_count = stream.runtime.hotkey_count,
+	    .top_started = stream.counters.top_started,
+	    .top_completed = stream.counters.top_completed,
+	    .gray_windows = stream.counters.gray_windows,
+	    .display_events = stream.counters.display_events,
+	    .display_event_count = stream.counters.display_event_count,
+	    .top_last_sequence = stream.runtime.sequence,
+#endif
+	    .top_capture = stream.counters.top_capture,
+	    .old_model = stream.settings.old_model,
 	    .combined_fec = stream.settings.combined_fec,
 	    .sent_top = stream.counters.frames[0],
 	    .sent_bottom = stream.counters.frames[1],
@@ -454,15 +554,20 @@ static void stream_write_stats(bool timing_saved)
 	    .send_errors = stream.counters.errors,
 	    .rate = stream.settings.rate,
 	    .fps = stream.settings.fps,
-	    .duration_ms = (svcGetSystemTick() - stream.runtime.started) *
-			   1000 / SYSCLOCK_ARM11,
+	    .duration_ms =
+		(stream.runtime.stop_requested - stream.runtime.started) *
+		1000 / SYSCLOCK_ARM11,
 	    .expired_pairs = stream.counters.expired,
 	    .last_send_errno = stream.runtime.last_errno,
 	    .payload_target_percent = stream.runtime.payload_control.percent,
 	    .quality_target = stream.settings.quality_target,
-	    .pair_payload_budget = live_stream_pair_budget(
-		stream.settings.rate, stream.settings.fps,
-		stream.settings.combined_fec, stream.settings.quality_target),
+	    .pair_payload_budget =
+		stream.settings.old_model
+		    ? LIVE_GRAY_JPEG_MAX_BYTES
+		    : live_stream_pair_budget(stream.settings.rate,
+					      stream.settings.fps,
+					      stream.settings.combined_fec,
+					      stream.settings.quality_target),
 	    .rate_pending_kept = stream.counters.rate_pending_kept,
 	    .rate_encoding_kept = stream.counters.rate_encoding_kept,
 	    .pairs_attempted = stream.counters.pairs,
@@ -534,14 +639,22 @@ static void stream_write_stats(bool timing_saved)
 #ifdef LIVE_FRAME_TIMING
 	stats.timing_present = true;
 	stats.timing_session = stream.runtime.session;
-	stats.timing_saved = timingSaved;
+	stats.timing_saved = timing_saved;
 #endif
 	network_bytes = network_report_text(network_text, sizeof(network_text));
-	live_stats_write("sdmc:/3ds/3ds-live/live-stats.txt", &stats,
-			 network_text, network_bytes);
+	const char *latest = "sdmc:/3ds/3ds-live/live-stats.txt";
+	bool archived = true;
+#ifdef LIVE_SMALL_MEMORY
+	if (stats.old_model && stream.runtime.sequence)
+		archived =
+		    live_stats_write("sdmc:/3ds/3ds-live/live-stats-gray.txt",
+				     &stats, network_text, network_bytes);
+#endif
 #ifndef LIVE_FRAME_TIMING
 	(void)timing_saved;
 #endif
+	return live_stats_write(latest, &stats, network_text, network_bytes) &&
+	       archived;
 }
 
 static void stream_join_threads(void)
@@ -570,6 +683,7 @@ static void stream_close_resources(void)
 		socExit();
 		stream.runtime.soc_ready = false;
 	}
+#ifndef LIVE_SMALL_MEMORY
 	for (unsigned i = 0; i < 2; i++) {
 		live_jpeg_reset(i);
 		live_jpeg_source_destroy(stream.buffers.raw_sources[i]);
@@ -577,13 +691,30 @@ static void stream_close_resources(void)
 		stream.buffers.raw_working[i] =
 		    NULL; /* Caller releases the SYSTEM arena. */
 	}
+#endif
 }
 
-void live_stop(void)
+void live_request_stop(void)
 {
+	if (__atomic_load_n(&stream.runtime.stopping, __ATOMIC_ACQUIRE))
+		return;
+	stream.runtime.stop_requested = svcGetSystemTick();
+#ifdef LIVE_SMALL_MEMORY
+	struct live_hotkey_timing input;
+	hotkey_timing_snapshot(&input);
+	stream.runtime.hotkey_us = input.sample_to_action_us;
+	stream.runtime.hotkey_max = input.max_us;
+	stream.runtime.hotkey_count = input.count;
+#endif
 	__atomic_store_n(&stream.runtime.stopping, true, __ATOMIC_RELEASE);
+	LightEvent_Signal(&stream.runtime.sender_wake);
 	for (unsigned i = 0; i < 3; i++)
 		LightEvent_Signal(&stream.runtime.events[i]);
+}
+
+bool live_stop(void)
+{
+	live_request_stop();
 	stream_join_threads();
 #ifdef LIVE_FRAME_TIMING
 	bool timingSaved =
@@ -591,9 +722,9 @@ void live_stop(void)
 #endif
 	stream_close_resources();
 #ifdef LIVE_FRAME_TIMING
-	stream_write_stats(timingSaved);
+	return stream_write_stats(timingSaved);
 #else
-	stream_write_stats(false);
+	return stream_write_stats(false);
 #endif
 }
 bool live_submit(int sc, const u8 *frame, u32 fmt, u32 stride, u32 pts,

@@ -29,7 +29,7 @@ static inline StatusLedPattern status_led_pattern(LedState state)
 		pattern.ticks_per_sample = 31;
 		pattern.transition_ticks = 31;
 		for (unsigned i = 0; i < 32; ++i) {
-			unsigned level = i < 16 ? i : 31 - i;
+			unsigned level = i < 16 ? 15 - i : i - 16;
 			pattern.red[i] = (uint8_t)(6 * level);
 			pattern.green[i] = (uint8_t)(2 * level);
 		}

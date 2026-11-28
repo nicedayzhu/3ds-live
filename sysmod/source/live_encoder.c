@@ -288,6 +288,19 @@ u32 live_stream_pair_budget(u32 byteRate, u32 hz, bool combined,
  * fragments. */
 void live_stream_configure(u32 hz, u32 bps, bool fec, unsigned targetQ)
 {
+	/*
+	 * Old 3DS has one fixed frame shape: the gray encoder owns the rate
+	 * target and adapts JPEG quality itself. A receiver request may still
+	 * lower the cap, and live_limit_old_model() clamps it.
+	 */
+	if (stream.settings.old_model) {
+		live_limit_old_model(&hz, &bps);
+		if (bps != stream.settings.rate) {
+			stream.settings.rate = bps;
+			stream.counters.config_changes++;
+		}
+		return;
+	}
 	bool formatChanged = stream.settings.fps != hz ||
 			     stream.settings.combined_fec != fec ||
 			     stream.settings.quality_target != targetQ;
@@ -341,9 +354,8 @@ struct pair_encode {
 };
 
 static void encode_single_screen(u32 seq, u32 stamp, u32 epoch, u32 budget,
-				 unsigned q)
+				 unsigned q, unsigned sc)
 {
-	const unsigned sc = (stream.settings.screen_mask & 1) ? 0 : 1;
 	size_t packed;
 	u32 wire;
 	LivePendingPair incoming;
@@ -362,6 +374,7 @@ static void encode_single_screen(u32 seq, u32 stamp, u32 epoch, u32 budget,
 		     : 0;
 	wire = packed ? (u32)packed : stream.runtime.job_size[sc];
 	if (!stream.runtime.job_size[sc] || wire > budget) {
+		live_timing_drop_encoded(TIMING_OVERSIZE);
 		stream.counters.oversize++;
 		return;
 	}
@@ -371,6 +384,15 @@ static void encode_single_screen(u32 seq, u32 stamp, u32 epoch, u32 budget,
 	    .stamp = stamp,
 	    .epoch = epoch,
 	    .r20 = false};
+	LightLock_Lock(&stream.runtime.lock);
+	if (epoch != stream.settings.config_epoch ||
+	    wire > live_stream_pair_budget(stream.settings.rate,
+					   stream.settings.fps, false,
+					   stream.settings.quality_target)) {
+		LightLock_Unlock(&stream.runtime.lock);
+		live_timing_drop_encoded(TIMING_RECONFIGURED);
+		return;
+	}
 	bytes = live_pending_bytes(&incoming);
 	while (!live_pending_fits(&stream.pending, bytes,
 				  sizeof stream.buffers.pending_bytes)) {
@@ -384,6 +406,13 @@ static void encode_single_screen(u32 seq, u32 stamp, u32 epoch, u32 budget,
 	pair = &stream.pending.slots[slot];
 	memcpy(stream.buffers.pending_bytes + pair->offset,
 	       stream.buffers.encoded[sc], wire);
+	pair->queued = svcGetSystemTick();
+	live_timing_publish(slot, pair->queued);
+	__atomic_add_fetch(&stream.counters.jpeg_frames[sc], 1,
+			   __ATOMIC_RELAXED);
+	__atomic_store_n(&stream.counters.last_encode_us[sc],
+			 stream.runtime.job_us[sc], __ATOMIC_RELAXED);
+	LightLock_Unlock(&stream.runtime.lock);
 }
 
 static bool pair_requantize(struct pair_encode *e, struct row_pair_plan *plan,
@@ -596,6 +625,7 @@ static void encoder_bottom_worker(void)
 }
 
 struct encoder_plan {
+	u32 mask;
 	u32 stamp;
 	u32 wanted[2];
 	u32 job_rate;
@@ -615,6 +645,7 @@ static bool encoder_read_plan(struct encoder_plan *plan,
 			      LiveConsumedPlan *consumed, u64 now)
 {
 	LightLock_Lock(&stream.runtime.lock);
+	plan->mask = stream.settings.screen_mask;
 	plan->stamp = stream.runtime.plan_stamp;
 	plan->wanted[0] = stream.runtime.plan_pts[0];
 	plan->wanted[1] = stream.runtime.plan_pts[1];
@@ -631,7 +662,7 @@ static bool encoder_read_plan(struct encoder_plan *plan,
 			live_r20_recent(&stream.r20, now);
 	plan->base = plan->use_rows ? stream.row.base : NULL;
 	plan->probe = plan->use_rows ? stream.row.probe : NULL;
-	bool ready = stream.runtime.plan_mask == 3 &&
+	bool ready = (stream.runtime.plan_mask & plan->mask) == plan->mask &&
 		     live_plan_available(consumed, plan->stamp);
 	LightLock_Unlock(&stream.runtime.lock);
 	return ready;
@@ -642,6 +673,8 @@ static bool encoder_snapshot_raw(const struct encoder_plan *plan, u32 *source)
 	bool ready = true;
 
 	for (unsigned i = 0; ready && i < 2; i++) {
+		if (!(plan->mask & (1u << i)))
+			continue;
 		LightLock_Lock(&stream.runtime.raw_locks[i]);
 		if (!stream.runtime.raw_valid[i] ||
 		    stream.runtime.raw_pts[i] != plan->wanted[i]) {
@@ -741,8 +774,9 @@ void encoder(void *arg)
 		u32 seq = ++stream.runtime.sequence;
 		unsigned q = targetQ ? targetQ : stream.settings.quality;
 		live_timing_begin(seq, stamp);
-		if (stream.settings.screen_mask != 3) {
-			encode_single_screen(seq, stamp, epoch, budget, q);
+		if (plan.mask != 3) {
+			encode_single_screen(seq, stamp, epoch, budget, q,
+					     plan.mask == 2);
 			continue;
 		}
 		struct pair_encode pair = {

@@ -9,7 +9,7 @@ typedef struct {
 
 typedef struct {
 	LauncherStateText live[LAUNCHER_ERROR + 1];
-	LauncherStateText startup[UI_MODEL_QUERY + 1];
+	LauncherStateText startup[UI_RESOURCES + 1];
 	const char *status, *device, *switch_to;
 	const char *battery, *battery_unknown, *charging;
 	const char *wifi, *connected, *disconnected, *unknown;

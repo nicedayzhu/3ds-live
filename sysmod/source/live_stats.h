@@ -27,7 +27,73 @@ struct live_stats_screen {
 	uint64_t converted_mcus;
 };
 
+struct live_capture_source_stats {
+	uint64_t read_us, overlapping_read_us;
+	uint32_t ok, failed, max_us, over_period, overlapping_reads;
+};
+
+struct live_tile_phase {
+	uint32_t frames, overlap;
+	uint64_t us, overlap_us;
+};
+
+struct live_gray_capture_stats {
+	uint64_t dma_wait_us, sample_us, dma_bytes;
+	uint32_t attempts, dma_groups, vram_dma_frames, dma_frames;
+	uint32_t direct_frames, dma_failures, cancelled;
+	uint32_t format_frames[5], wide_frames;
+	uint32_t probe_dma_attempts, probe_dma_failed, probe_dma_unfinished;
+};
+
+struct live_gray_dma_probe {
+	uint32_t bytes, used_bytes, observed, submit_us, observed_us;
+	uint32_t convert_us, direct_us;
+};
+
+/* Five minutes of published-frame costs, keyed to the session clock. */
+#define LIVE_GRAY_WINDOW_SECONDS 5u
+#define LIVE_GRAY_WINDOWS 60u
+struct live_gray_window {
+	uint32_t first_seq, frames, vram_frames, first_vram_seq,
+	    first_fcram_seq;
+	uint32_t capture_us, dma_wait_us, sample_us, jpeg_us, jpeg_bytes;
+	uint32_t flat_blocks, reused_dct_rows, direct_vram_frames;
+	uint32_t direct_vram_us, dma_vram_us;
+	uint32_t band_frames, pipeline_us, within_period, cached_blocks;
+	uint32_t observed_flip_frames;
+	uint32_t probe_bytes, probe_read_us, probe_convert_us, probe_direct_us;
+	struct live_gray_dma_probe dma_probe;
+};
+
+#define LIVE_GRAY_DISPLAY_EVENTS 32u
+struct live_gray_display_event {
+	uint32_t elapsed_ms, last_seq, notification;
+};
+
+struct live_top_capture_stats {
+	struct live_gray_capture_stats gray_capture;
+	struct live_capture_source_stats vram, other;
+	struct live_tile_phase gray_tiles;
+	uint64_t gray_jpeg_bytes;
+	uint32_t gray_jpeg_peak_bytes, gray_jpeg_limited_frames;
+	uint32_t gray_jpeg_limited_blocks, gray_jpeg_failed,
+	    gray_jpeg_last_quality;
+	/* Per-block split of the encoder, only filled when a clock is bound. */
+	uint64_t gray_dct_us, gray_entropy_us, gray_timed_blocks;
+	uint32_t gray_timed_frames;
+};
+
 struct live_stats {
+	uint32_t stop_to_stats_ms;
+	uint32_t hotkey_sample_to_action_us, hotkey_max_us, hotkey_count;
+	struct live_top_capture_stats top_capture;
+	const struct live_gray_window *gray_windows;
+	const struct live_gray_display_event *display_events;
+	uint32_t display_event_count;
+	const uint8_t *top_started, *top_completed;
+	uint32_t top_last_sequence;
+	/* Old 3DS: native top-screen gray JPEG at 30 FPS. */
+	bool old_model;
 	bool combined_fec;
 	uint32_t sent_top;
 	uint32_t sent_bottom;
@@ -104,6 +170,15 @@ struct live_stats {
 
 	struct live_stats_screen screens[2];
 };
+
+/* One bit per published sequence. Two bitmaps use 2 KiB in the old module. */
+#define LIVE_TOP_TRACKED_SEQUENCES 8192u
+static inline void live_mark_top_sequence(uint8_t *map, uint32_t sequence)
+{
+	uint32_t i = sequence - 1u;
+	if (i < LIVE_TOP_TRACKED_SEQUENCES)
+		map[i / 8u] |= (uint8_t)(1u << (i % 8u));
+}
 
 /*
  * Write one complete live-stats.txt.  network_text/network_bytes are the

@@ -6,6 +6,7 @@
 #include "live_audio.h"
 #include "live_pacing.h"
 #include "live_pair.h"
+#include "live_jpeg.h"
 #include "live_repair.h"
 #include "live_timing.h"
 
@@ -106,8 +107,14 @@ static bool send_packet(PacketPacing *pacing, u64 deadline, const char *magic,
 			wait = SYSCLOCK_ARM11 / 500;
 		pacing_sleep_until(now + wait);
 	}
-	const u32 header = 32;
-	u8 packet[LIVE_CHUNK + 32];
+	/*
+	 * Top-only tags (R15/R26..R28/R31/R32) carry one extra word: the
+	 * lower-panel capture timestamp. The receiver requires it to be zero
+	 * when the lower panel is absent, so the payload starts at byte 36.
+	 */
+	const u32 header =
+	    stream.settings.old_model ? LIVE_SPLIT_HEADER : LIVE_MEDIA_HEADER;
+	u8 packet[LIVE_CHUNK + LIVE_SPLIT_HEADER];
 	memcpy(packet, magic, 4);
 	put32(packet + 4, stream.runtime.session);
 	put32(packet + 8, seq);
@@ -116,6 +123,8 @@ static bool send_packet(PacketPacing *pacing, u64 deadline, const char *magic,
 	put32(packet + 20, total);
 	put32(packet + 24, offset);
 	put32(packet + 28, stream.settings.fps);
+	if (header > LIVE_MEDIA_HEADER)
+		put32(packet + LIVE_MEDIA_HEADER, 0); /* No lower screen. */
 	memcpy(packet + header, data, len);
 	u64 begin = svcGetSystemTick();
 	int sent = sendto(stream.net.fd, packet, len + header, 0,
@@ -124,7 +133,9 @@ static bool send_packet(PacketPacing *pacing, u64 deadline, const char *magic,
 	u64 returned = svcGetSystemTick();
 	u32 us = (u32)((returned - begin) * 1000000 / SYSCLOCK_ARM11);
 	live_timing_packet(begin, returned, sent == (int)(len + header));
-	stream.counters.send_calls++;
+	/* The capture worker samples this single-writer counter. */
+	__atomic_store_n(&stream.counters.send_calls,
+			 stream.counters.send_calls + 1, __ATOMIC_RELAXED);
 	stream.counters.send_sum_us += us;
 	if (us > stream.counters.send_max_us)
 		stream.counters.send_max_us = us;
@@ -139,6 +150,11 @@ static bool send_packet(PacketPacing *pacing, u64 deadline, const char *magic,
 		return false;
 	}
 	if (pacing->firstPacket) {
+#ifdef LIVE_SMALL_MEMORY
+		if (stream.settings.old_model)
+			live_mark_top_sequence(stream.counters.top_started,
+					       seq);
+#endif
 		stream.runtime.packet_report.first =
 		    (LivePacketSample){seq, stamp, offset, begin, returned};
 		stream.runtime.packet_report.flags |= 1;
@@ -287,6 +303,48 @@ static bool sender_prepare(struct tx_frame *tx)
 	return ready;
 }
 
+/*
+ * Old 3DS top-only frame: one complete single-component JPEG per sequence.
+ * The payload is split into 1168-byte data fragments and two interleaved XOR
+ * stripes, so any single missing fragment is recoverable from its partner
+ * and parity. There is no lower screen and no selective repair.
+ */
+static bool send_top_frame(struct tx_frame *tx, PacketPacing *pacing,
+			   u64 deadline)
+{
+	const u32 bytes = tx->sizes[0], count = live_data_packets(bytes);
+	if (!count || bytes < 4 || bytes > LIVE_GRAY_JPEG_MAX_BYTES)
+		return false;
+	const u8 *top = tx->sending[0];
+	/* Only the fused gray encoder publishes here, and it always writes a
+	 * complete baseline JPEG. */
+	if (top[0] != 0xff || top[1] != 0xd8)
+		return false;
+	for (u32 i = 0; i < count; ++i) {
+		u32 offset = i * LIVE_CHUNK;
+		u32 left = bytes - offset;
+		if (!send_packet(pacing, deadline, "R28P", tx->seq, tx->stamp,
+				 bytes, 0, i, top + offset,
+				 left < LIVE_CHUNK ? left : LIVE_CHUNK))
+			return false;
+	}
+	const unsigned active = live_parity_packets(count, LIVE_PARITY);
+	/* Continue the stripe rotation across frames so two adjacent losses
+	 * always hit different stripes. */
+	unsigned stripe = count % active;
+	u8 scratch[LIVE_CHUNK];
+	for (unsigned i = 0; i < active; ++i) {
+		const u8 *parity =
+		    live_top_parity(top, bytes, stripe, LIVE_PARITY, scratch);
+		if (!send_packet(pacing, deadline, "R28F", tx->seq, tx->stamp,
+				 bytes, 0, stripe, parity, LIVE_CHUNK))
+			return false;
+		if (++stripe == active)
+			stripe = 0;
+	}
+	return true;
+}
+
 static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 			      bool *sent_frame, u32 *last_sent_seq)
 {
@@ -302,26 +360,37 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 	}
 	u32 screenChunks[2] = {live_data_packets(sizes[0]),
 			       live_data_packets(sizes[1])};
+	const bool split = stream.settings.old_model;
 	const bool shared =
-	    stream.settings.combined_fec && sizes[0] && sizes[1];
+	    split || (stream.settings.combined_fec && sizes[0] && sizes[1]);
 	u32 dataCount = shared ? live_data_packets(sizes[0] + sizes[1])
 			       : screenChunks[0] + screenChunks[1];
+	const unsigned stripes_to_send =
+	    split ? live_parity_packets(dataCount, LIVE_PARITY)
+		  : LIVE_PAIR_PARITY;
 	u32 wire =
 	    shared ? live_combined_wire(sizes[0] + sizes[1])
 		   : live_screen_wire(sizes[0]) + live_screen_wire(sizes[1]);
+	if (split)
+		wire = live_screen_wire(sizes[0]) +
+		       4 * (dataCount + stripes_to_send);
 	stream.repair_tx.credit =
-	    shared ? live_repair_allowance(
-			 live_av_video_rate(stream.settings.rate,
-					    stream.settings.audio_enabled),
-			 stream.settings.fps, wire)
-		   : 0;
-	live_video_slot(&pacing->video, queued, wire, dataCount,
+	    shared && !split
+		? live_repair_allowance(
+		      live_av_video_rate(stream.settings.rate,
+					 stream.settings.audio_enabled),
+		      stream.settings.fps, wire)
+		: 0;
+	/* Pace parity with data across the frame period, including shorter
+	 * JPEGs that would otherwise reach the link in a short burst. */
+	u32 paced_packets = split ? dataCount + stripes_to_send : dataCount;
+	live_video_slot(&pacing->video, queued, wire, paced_packets,
 			stream.settings.fps,
 			live_av_video_rate(stream.settings.rate,
 					   stream.settings.audio_enabled));
 #ifdef LIVE_FRAME_TIMING
 	u32 parityCount =
-	    shared ? live_parity_packets(dataCount, LIVE_PAIR_PARITY)
+	    shared ? live_parity_packets(dataCount, stripes_to_send)
 		   : live_parity_packets(screenChunks[0], LIVE_PARITY) +
 			 live_parity_packets(screenChunks[1], LIVE_PARITY);
 	live_timing_plan(dataCount, dataCount + parityCount);
@@ -338,9 +407,13 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 		return;
 	}
 	pacing->firstPacket = true;
-	u8 parity[LIVE_PAIR_PARITY][LIVE_CHUNK] = {0};
+	u8 parity[LIVE_PAIR_PARITY][LIVE_CHUNK];
 	bool ok = true;
-	if (shared) {
+	if (!split)
+		memset(parity, 0, sizeof parity);
+	if (split) {
+		ok = send_top_frame(tx, pacing, deadline);
+	} else if (shared) {
 		u8 fragment[LIVE_CHUNK];
 		u32 count = dataCount;
 		/* Shift repeated keys by a third so the same
@@ -360,11 +433,11 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 			if (++index == count)
 				index = 0;
 		}
-		for (unsigned order = 0; order < LIVE_PAIR_PARITY && ok;
+		for (unsigned order = 0; order < stripes_to_send && ok;
 		     order++) {
 			unsigned stripe = (count + order) % LIVE_PAIR_PARITY;
 			if (stripe >= count)
-				return;
+				continue;
 			ok = send_packet(pacing, deadline, "R10F", seq, stamp,
 					 sizes[0], sizes[1], stripe,
 					 parity[stripe], LIVE_CHUNK);
@@ -374,7 +447,7 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 		     off += LIVE_CHUNK)
 			for (unsigned sc = 0; sc < 2 && ok; sc++) {
 				if (off >= sizes[sc])
-					return;
+					continue;
 				u32 len = sizes[sc] - off > LIVE_CHUNK
 					      ? LIVE_CHUNK
 					      : sizes[sc] - off;
@@ -390,7 +463,7 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 		for (unsigned stripe = 0; stripe < LIVE_PARITY && ok; stripe++)
 			for (unsigned sc = 0; sc < 2 && ok; sc++) {
 				if (stripe >= screenChunks[sc])
-					return;
+					continue;
 				ok = send_packet(
 				    pacing, deadline, "R3F2", seq, stamp, sc,
 				    sizes[sc], stripe,
@@ -399,8 +472,13 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 			}
 	}
 	stream.runtime.send_active_ticks += svcGetSystemTick() - begin;
-	cached->complete = ok && shared;
+	cached->complete = ok && shared && !split;
 	if (ok) {
+#ifdef LIVE_SMALL_MEMORY
+		if (split)
+			live_mark_top_sequence(stream.counters.top_completed,
+					       seq);
+#endif
 		if (!*sent_frame || *last_sent_seq != seq) {
 			if (sizes[0])
 				stream.counters.frames[0]++;
@@ -421,6 +499,14 @@ void sender(void *unused)
 	bool sentFrame = false;
 	u32 lastSentSeq = 0;
 	while (!live_stream_stopped()) {
+#ifdef LIVE_SMALL_MEMORY
+		/* Include empty-queue control polls on the capture worker's
+		 * core. */
+		u32 turn = __atomic_load_n(&stream.counters.sender_turns,
+					   __ATOMIC_RELAXED);
+		__atomic_store_n(&stream.counters.sender_turns, turn + 1,
+				 __ATOMIC_RELAXED);
+#endif
 		control(&pacing.totalDue);
 		if (!stream.net.media_ready || live_stream_capture_paused()) {
 			svcSleepThread(10000000);
@@ -430,11 +516,29 @@ void sender(void *unused)
 		struct tx_frame tx;
 
 		if (!sender_prepare(&tx)) {
-			if (!send_repair(&pacing.totalDue, svcGetSystemTick(),
-					 0))
+			/* A one-shot signal survives publication between the
+			 * empty queue check and this wait. Poll peer controls
+			 * every 10 ms. */
+			if (stream.settings.old_model)
+				LightEvent_WaitTimeout(
+				    &stream.runtime.sender_wake, 10000000);
+			else if (!send_repair(&pacing.totalDue,
+					      svcGetSystemTick(), 0))
 				svcSleepThread(500000);
 			continue;
 		}
 		sender_send_frame(&tx, &pacing, &sentFrame, &lastSentSeq);
+	}
+	/* Only this worker owns the active network endpoint. Report the end
+	 * before it exits, while the original nonblocking socket is still open.
+	 * A duplicate costs 40 IPv4 bytes and is safe for the receiver. */
+	if (stream.net.media_ready && stream.net.fd >= 0) {
+		u8 end[12] = {'R', '3', '3', 'E'};
+		put32(end + 4, stream.runtime.session);
+		put32(end + 8, 1);
+		for (unsigned i = 0; i < 2; ++i)
+			sendto(stream.net.fd, end, sizeof end, 0,
+			       (struct sockaddr *)&stream.net.target,
+			       sizeof stream.net.target);
 	}
 }

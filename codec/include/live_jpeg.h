@@ -1,8 +1,98 @@
 #ifndef LIVE_JPEG_H
 #define LIVE_JPEG_H
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 #define LIVE_JPEG_MAX_BYTES 128000u
+#define LIVE_SMALL_JPEG_BYTES 16384u
+/* Old 3DS: one complete 200x120 single-component JPEG per frame.
+ *
+ * The console cannot encode the native 400x240 frame, read its framebuffer
+ * and send it inside one 30 FPS period, so the capture reader averages each
+ * 2x2 block: a quarter of the pixels, a quarter of the encoder work and half
+ * of the VRAM traffic. The receiver doubles the picture back to 400x240.
+ *
+ * Two four-bit luma samples share a byte, so a quarter frame occupies
+ * LIVE_GRAY_QUARTER_BYTES of source buffer. The 375 blocks leave room for a
+ * higher quality than the native path: the 6144-byte target is 184 kB/s at
+ * 30 FPS, well inside the 600000 B/s cap, and the 12848-byte cap (eleven data
+ * fragments plus two parity fragments) is never approached in practice. */
+#define LIVE_GRAY_QUARTER_BYTES (200u * 120u / 2u)
+/* Native frame size, still needed by the whole-frame reader that covers
+ * framebuffer formats the quarter reader refuses and by the offline probe. */
+#define LIVE_GRAY_FRAME_BYTES (400u * 240u / 2u)
+#define LIVE_GRAY_JPEG_TARGET_BYTES 6144u
+#define LIVE_GRAY_JPEG_MAX_BYTES 12848u
+/* Automatic quality stops here: the four-bit source has 16 levels, and a
+ * higher setting only spends bits on the DCT of those steps. */
+#define LIVE_GRAY_QUALITY_MAX 80u
+/* Native 400x240 LCD columns, low nibble first from the bottom of the LCD.
+ * Writes a complete single-component JPEG. One Old 3DS capture worker owns
+ * this encoder. Failed/cancelled output is not published. limited_blocks
+ * counts MCUs whose AC detail was reduced to fit. */
+size_t live_jpeg_encode_gray4(const uint8_t *packed, unsigned quality,
+			      uint8_t *out, size_t capacity,
+			      bool (*keep_row)(uint32_t), uint32_t generation,
+			      unsigned *limited_blocks);
+/* Old 3DS native top screen. Each callback supplies up to four MCU rows
+ * starting at first_row from the top. words[r*400+x] holds eight gray4
+ * samples in one LCD column, least significant nibble at the bottom.
+ * Scratch and output must be disjoint. With at least 512 bytes of output
+ * headroom the encoder streams directly into out, including on cancellation;
+ * publish only after a successful return. */
+#define LIVE_GRAY_BAND_ROWS 4u
+#define LIVE_GRAY_BAND_WORDS (LIVE_GRAY_BAND_ROWS * 400u)
+/* Optional four-byte-aligned workspace for the single gray encoder.
+ * (Re)bind before first use and after the storage was repurposed. NULL
+ * disables reuse. Rebinding invalidates prior entries. */
+#define LIVE_GRAY_CACHE_BYTES 47104u
+void live_jpeg_gray4_bind_cache(void *storage);
+unsigned live_jpeg_gray4_cached_blocks(void);
+#ifdef LIVE_SMALL_MEMORY
+/* First LIVE_SMALL_JPEG_BYTES in the sampled JPEG staging area.
+ * Aligned to 32 bytes. Return it to the codec before any staged encode;
+ * only direct-output band encodes leave it available for concurrent DMA. */
+uint8_t *live_jpeg_capture_scratch(void);
+#endif
+typedef bool (*LiveGrayReadBand)(void *context, unsigned first_row,
+				 unsigned count, uint32_t *words);
+size_t live_jpeg_encode_gray4_bands(uint32_t scratch[LIVE_GRAY_BAND_WORDS],
+				    LiveGrayReadBand read_band, void *context,
+				    unsigned quality, uint8_t *out, size_t cap,
+				    bool (*keep_row)(uint32_t),
+				    uint32_t generation,
+				    unsigned *limited_blocks);
+/* Last successful gray frame, single producer. Counts whole flat 8x8
+ * blocks and reused 8-pixel DCT rows within the other blocks. */
+void live_jpeg_gray4_work(unsigned *flat_blocks, unsigned *reused_dct_rows);
+
+/*
+ * Quarter-scale 200x120 panel from the same four-bit packing, one sample per
+ * 2x2 block. The Old 3DS cannot read the native framebuffer, encode it and
+ * send it inside one 30 FPS period, so this is the format the console
+ * streams; the receiver doubles it back to 400x240.
+ */
+size_t live_jpeg_encode_gray4_quarter(const uint8_t *packed, unsigned quality,
+				      uint8_t *out, size_t cap,
+				      bool (*keep_row)(uint32_t),
+				      uint32_t generation,
+				      unsigned *limited_blocks);
+
+/*
+ * Optional microsecond clock for the per-block diagnostics. NULL disables the
+ * timers, which keeps the host build and the New 3DS path free of them.
+ * Measured per frame: time inside the transform/quantize/cache step, time in
+ * the entropy step, and how many blocks were timed.
+ */
+void live_jpeg_gray4_bind_clock(uint32_t (*now_us)(void));
+bool live_jpeg_gray4_timing(uint32_t *dct_us, uint32_t *entropy_us,
+			    uint32_t *blocks);
+/* Column-major 2x2 samples. Width selects the JPEG dimensions: 200/160
+ * emits a 120-line panel, 400/320 emits a 240-line replica for older peers. */
+size_t live_jpeg_encode_sampled(const uint16_t *src, unsigned width,
+				unsigned quality, uint8_t *out, size_t cap,
+				bool (*keep_row)(uint32_t),
+				uint32_t generation);
 /* Legacy entry points use screen/context 0. quality 0=best .. 3=low. */
 size_t live_jpeg_encode(const uint16_t *column_rgb565, unsigned width,
 			unsigned height, unsigned quality, uint8_t *out,

@@ -71,6 +71,7 @@ AccessControlInfo:
     WaitSynchronizationN: 0x25
     DuplicateHandle: 0x27
     GetSystemTick: 0x28
+    GetSystemInfo: 0x2A
     GetProcessInfo: 0x2B
     ConnectToPort: 0x2D
     SendSyncRequest: 0x32

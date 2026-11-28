@@ -18,6 +18,9 @@ struct launcher_module_watch {
 
 LauncherPage launcher_module_start(struct launcher_module_watch *watch,
 				   uint32_t *detail);
+/* True on Old 3DS / Old 3DS XL / 2DS. Uses the same probe as the module so
+ * both pick the same CXI. */
+bool launcher_old_model(void);
 void launcher_module_update(struct launcher_module_watch *watch,
 			    LauncherView *view, u64 now);
 bool launcher_module_running(u32 pid);

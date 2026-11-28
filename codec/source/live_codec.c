@@ -1,5 +1,9 @@
 #include "live_codec.h"
+#include "live_gray.h"
 #include <string.h>
+#if defined(__ARM_FEATURE_SIMD32)
+#include <arm_acle.h>
+#endif
 
 static uint16_t rd(const uint8_t *p)
 {
@@ -9,6 +13,136 @@ static void wr(uint8_t *p, unsigned v)
 {
 	p[0] = (uint8_t)v;
 	p[1] = (uint8_t)(v >> 8);
+}
+
+/* Four gray nibbles, one per byte. Independent positive differences give
+ * both the lane minima (a - diff) and maxima (b + diff) without branching. */
+static inline uint32_t gray_difference(uint32_t a, uint32_t b)
+{
+#if defined(__ARM_FEATURE_SIMD32)
+	return __uqsub8(a, b);
+#else
+	uint32_t d = (a | 0x10101010u) - b;
+	uint32_t keep = ((d & 0x10101010u) >> 4) * 15u;
+	return d & keep;
+#endif
+}
+
+static inline uint32_t gray_column4(const uint8_t *src)
+{
+#if defined(_WIN32) ||                                                         \
+    (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+	uint32_t column;
+	memcpy(&column, src, sizeof column);
+	return column;
+#else
+	return src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16) |
+	       ((uint32_t)src[3] << 24);
+#endif
+}
+
+static inline void gray_tile(uint32_t a, uint32_t b, uint32_t c, uint32_t d,
+			     uint8_t *dst)
+{
+	if (a == b && c == d && a == c && a == (a & 15u) * 0x01010101u) {
+		dst[0] = (a & 15u) * 17u;
+		wr(dst + 1, 0);
+		return;
+	}
+	uint32_t ab = gray_difference(a, b), cd = gray_difference(c, d);
+	uint32_t lo = a - ab, hi = b + ab;
+	lo -= gray_difference(lo, c - cd);
+	hi += gray_difference(d + cd, hi);
+	lo -= gray_difference(lo, lo >> 16);
+	hi += gray_difference(hi >> 16, hi);
+	lo = (lo - gray_difference(lo, lo >> 8)) & 15u;
+	hi = (hi + gray_difference(hi >> 8, hi)) & 15u;
+	dst[0] = (uint8_t)((hi << 4) | lo);
+
+	/* Adding 15-mid sets bit 4 in precisely the lanes above the midpoint.
+	 */
+	uint32_t bias = (15u - (hi + lo) / 2) * 0x01010101u;
+	const uint32_t flag = 0x10101010u;
+	uint32_t bits = (((a + bias) & flag) >> 4) |
+			(((b + bias) & flag) >> 3) |
+			(((c + bias) & flag) >> 2) | (((d + bias) & flag) >> 1);
+	bits = (bits | (bits >> 4)) & 0x00ff00ffu;
+	wr(dst + 1, bits | (bits >> 8));
+}
+
+size_t live_encode_gray_top(const uint8_t *sampled, uint8_t *out,
+			    size_t capacity)
+{
+	if (!sampled || !out || capacity < LIVE_GRAY_TOP_BYTES)
+		return 0;
+	memcpy(out, "LTG1", 4);
+	uint8_t *tile = out + 4;
+	for (unsigned x = 0; x < 200; x += 4)
+		for (unsigned r = 0; r < 120; r += 4, tile += 3) {
+			const uint8_t *p = sampled + x * 120 + r;
+			gray_tile(gray_column4(p), gray_column4(p + 120),
+				  gray_column4(p + 240), gray_column4(p + 360),
+				  tile);
+		}
+	return LIVE_GRAY_TOP_BYTES;
+}
+
+static inline uint32_t gray_packed_column4(const uint8_t *p)
+{
+	uint32_t v = p[0] | ((uint32_t)p[1] << 16);
+	return (v & 0x000f000fu) | ((v << 4) & 0x0f000f00u);
+}
+
+size_t live_encode_gray_native(const uint8_t *packed, uint8_t *out,
+			       size_t capacity)
+{
+	if (!packed || !out || capacity < LIVE_GRAY_NATIVE_BYTES)
+		return 0;
+	memcpy(out, "LTG2", 4);
+	uint8_t *tile = out + 4;
+	for (unsigned x = 0; x < 400; x += 4)
+		for (unsigned r = 0; r < 120; r += 2, tile += 3) {
+			const uint8_t *p = packed + x * 120 + r;
+			gray_tile(gray_packed_column4(p),
+				  gray_packed_column4(p + 120),
+				  gray_packed_column4(p + 240),
+				  gray_packed_column4(p + 360), tile);
+		}
+	return LIVE_GRAY_NATIVE_BYTES;
+}
+
+int live_decode_gray_top(const uint8_t *src, size_t size, uint8_t *rgb,
+			 size_t capacity)
+{
+	if (!src || !rgb || capacity < 400u * 240u * 3u)
+		return -1;
+	unsigned scale;
+	if (size == LIVE_GRAY_TOP_BYTES && !memcmp(src, "LTG1", 4))
+		scale = 2;
+	else if (size == LIVE_GRAY_NATIVE_BYTES && !memcmp(src, "LTG2", 4))
+		scale = 1;
+	else
+		return -1;
+	unsigned width = 400 / scale, height = 240 / scale;
+	const uint8_t *tile = src + 4;
+	for (unsigned x = 0; x < width; x += 4)
+		for (unsigned r = 0; r < height; r += 4, tile += 3) {
+			const uint8_t gray[2] = {(tile[0] & 15u) * 17u,
+						 (tile[0] >> 4) * 17u};
+			unsigned mask = rd(tile + 1);
+			for (unsigned row = 0; row < 4; ++row) {
+				uint8_t *dest =
+				    rgb + ((height - 1 - r - row) * 400 + x) *
+					      scale * 3;
+				for (unsigned col = 0; col < 4;
+				     ++col, mask >>= 1)
+					memset(dest + 3 * scale * col,
+					       gray[mask & 1], 3 * scale);
+				if (scale == 2)
+					memcpy(dest + 400 * 3, dest, 24);
+			}
+		}
+	return 400 * 240 * 3;
 }
 static unsigned r(uint16_t p)
 {
@@ -166,6 +300,71 @@ size_t live_encode(LiveScratch *s, const uint16_t *src, unsigned w, unsigned h,
 	}
 	return at;
 }
+/* Two endpoints per 4x4 sampled tile. The selector is row-major in the
+ * existing LTC1 mode-zero layout. RGB565 breaks equal-luma ties. */
+static void sampled_tile(const uint16_t *src, uint8_t *out)
+{
+	/* Check the first two samples before testing the rest of a flat tile.
+	 * Two adjacent RGB565 samples fit one packed comparison. */
+	uint16_t first = src[0];
+	if (first == src[-1]) {
+		const uint32_t both = first * 0x10001u;
+		unsigned x = 0;
+		for (; x < 4; ++x) {
+			const uint16_t *p = src + x * 120;
+			if ((p[-3] | (uint32_t)p[-2] << 16) != both ||
+			    (p[-1] | (uint32_t)p[0] << 16) != both)
+				break;
+		}
+		if (x == 4) {
+			out[0] = 0;
+			wr(out + 1, first);
+			wr(out + 3, first);
+			wr(out + 5, 0);
+			return;
+		}
+	}
+	uint32_t keys[16], low = UINT32_MAX, high = 0;
+	for (unsigned x = 0; x < 4; x++) {
+		for (unsigned y = 0; y < 4; y++) {
+			uint16_t c = src[(int)x * 120 - (int)y];
+			unsigned light = (c >> 11) + ((c >> 5) & 63) + (c & 31);
+			uint32_t key = (light << 16) | c;
+			keys[y * 4 + x] = key;
+			if (key < low)
+				low = key;
+			if (key > high)
+				high = key;
+		}
+	}
+	unsigned mask = 0;
+	uint32_t mid = (high + low) / 2;
+	for (unsigned i = 0; i < 16; ++i)
+		if (keys[i] > mid)
+			mask |= 1u << i;
+	out[0] = 0;
+	wr(out + 1, low);
+	wr(out + 3, high);
+	wr(out + 5, mask);
+}
+
+size_t live_encode_top_tiles(const uint16_t *sampled, uint8_t *out,
+			     size_t capacity)
+{
+	if (!sampled || !out || capacity < LIVE_TOP_TILE_BYTES)
+		return 0;
+	memcpy(out, "LTC1", 4);
+	wr(out + 4, 400);
+	wr(out + 6, 240);
+	wr(out + 8, 1500);
+	wr(out + 10, 0);
+	uint8_t *tile = out + 12;
+	for (unsigned y = 0; y < 120; y += 4)
+		for (unsigned x = 0; x < 200; x += 4, tile += 7)
+			sampled_tile(sampled + x * 120 + 119 - y, tile);
+	return LIVE_TOP_TILE_BYTES;
+}
+
 int live_decode(const uint8_t *src, size_t size, uint8_t *rgb, size_t cap)
 {
 	if (!src || !rgb || size < 12 || memcmp(src, "LTC1", 4))

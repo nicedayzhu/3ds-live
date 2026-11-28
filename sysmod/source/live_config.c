@@ -57,9 +57,9 @@ static void parse_line(struct live_config *cfg, char *line)
 
 	value = trim(equals + 1);
 	set_word(value);
+	key = trim(key);
 	if (!*value)
 		return;
-	key = trim(key);
 
 	if (!strcmp(key, "enabled"))
 		cfg->enabled = !strcmp(value, "on");
@@ -79,7 +79,14 @@ static void parse_line(struct live_config *cfg, char *line)
 		cfg->combined_fec = !strcmp(value, "on");
 }
 
-void live_config_defaults(struct live_config *cfg)
+void live_limit_old_model(uint32_t *fps, uint32_t *rate)
+{
+	*fps = LIVE_OLD_FPS;
+	if (*rate > LIVE_OLD_MAX_RATE)
+		*rate = LIVE_OLD_MAX_RATE;
+}
+
+void live_config_defaults(struct live_config *cfg, bool old_model)
 {
 	if (!cfg)
 		return;
@@ -87,16 +94,18 @@ void live_config_defaults(struct live_config *cfg)
 	memset(cfg, 0, sizeof(*cfg));
 	cfg->enabled = true;
 	cfg->compact_jpeg = true;
-	cfg->audio_enabled = true;
+	cfg->audio_enabled = !old_model;
 	cfg->combined_fec = true;
 	cfg->fps = 30;
 	cfg->rate = 800000;
+	if (old_model)
+		live_limit_old_model(&cfg->fps, &cfg->rate);
 	cfg->port = 8001;
 	cfg->automatic_host = true;
 	snprintf(cfg->host, sizeof(cfg->host), "auto");
 }
 
-bool live_config_load(struct live_config *cfg, const char *path)
+bool live_config_load(struct live_config *cfg, const char *path, bool old_model)
 {
 	FILE *file;
 	char line[LIVE_CONFIG_LINE_MAX];
@@ -104,7 +113,7 @@ bool live_config_load(struct live_config *cfg, const char *path)
 	if (!cfg || !path)
 		return false;
 
-	live_config_defaults(cfg);
+	live_config_defaults(cfg, old_model);
 	cfg->automatic_host = true;
 
 	file = fopen(path, "r");
@@ -116,6 +125,8 @@ bool live_config_load(struct live_config *cfg, const char *path)
 	fclose(file);
 
 	cfg->automatic_host = !strcmp(cfg->host, "auto");
+	if (old_model && live_config_valid(cfg))
+		live_limit_old_model(&cfg->fps, &cfg->rate);
 	return true;
 }
 

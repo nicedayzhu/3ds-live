@@ -34,6 +34,14 @@ static LauncherLanguage system_language(void)
 
 static const char language_path[] = "sdmc:/3ds/3ds-live/launcher-language.txt";
 
+static void exit_stage(FILE *trace, const char *stage)
+{
+	if (trace) {
+		fprintf(trace, "%s\n", stage);
+		fflush(trace);
+	}
+}
+
 int main(void)
 {
 	gfxInitDefault();
@@ -42,6 +50,8 @@ int main(void)
 			     .device = {-1, -1, -1, -1},
 			     .language =
 				 launcher_language_load(language_path, system)};
+	/* The Old 3DS module always streams the native top screen in gray. */
+	view.gray_jpeg = launcher_old_model();
 	launcher_ui_draw(&view, NULL);
 	gspWaitForVBlank();
 	aptHookCookie hook;
@@ -49,8 +59,12 @@ int main(void)
 	struct launcher_module_watch watch = {0};
 	LauncherView previous = view;
 	view.page = launcher_module_start(&watch, &view.detail);
-	launcher_device_init();
-	u64 next_module = 0, next_device = 0;
+	const bool sample_hardware =
+	    view.page == UI_WAIT_STATUS || watch.enabled;
+	if (sample_hardware)
+		launcher_device_init();
+	u64 next_module = 0, next_device = 0, fast_poll_until = 0;
+	bool stream_keys_held = false;
 	while (aptMainLoop()) {
 		hidScanInput();
 		const u32 keys = hidKeysDown();
@@ -64,18 +78,37 @@ int main(void)
 		const u64 now = svcGetSystemTick();
 		const bool restore =
 		    __atomic_exchange_n(&resumed, false, __ATOMIC_ACQ_REL);
+		const u32 chord = KEY_R | KEY_SELECT;
+		const bool pressed = (hidKeysHeld() & chord) == chord;
+		if (restore || (pressed && !stream_keys_held)) {
+			// The module owns the toggle. Poll its confirmed state
+			// through the transition.
+			next_module = now;
+			fast_poll_until = now + 2ull * SYSCLOCK_ARM11;
+		}
+		stream_keys_held = pressed;
 		const bool sample_module =
 		    watch.enabled && (restore || now >= next_module);
-		const bool sample_device = restore || now >= next_device;
+		const bool sample_device =
+		    sample_hardware && (restore || now >= next_device);
 		if (sample_module) {
 			launcher_module_update(&watch, &view, now);
-			next_module = now + SYSCLOCK_ARM11 / 2;
+			const bool transitioning =
+			    view.page == UI_LIVE &&
+			    (view.module.state == LAUNCHER_STARTING ||
+			     view.module.state == LAUNCHER_STOPPING);
+			next_module =
+			    now + SYSCLOCK_ARM11 /
+				      ((now < fast_poll_until || transitioning)
+					   ? 16
+					   : 2);
 		}
 		if (sample_device) {
 			view.device = launcher_device_read();
 			next_device = now + 2ull * SYSCLOCK_ARM11;
 		}
-		if (switch_language || sample_module || sample_device) {
+		if (restore || switch_language || sample_module ||
+		    sample_device || previous.page != view.page) {
 			launcher_ui_draw(&view, restore ? NULL : &previous);
 			previous = view;
 		}
@@ -92,10 +125,19 @@ int main(void)
 		}
 		gspWaitForVBlank();
 	}
-	if (launcher_module_running(watch.announced_pid))
+	FILE *trace = fopen("sdmc:/3ds/3ds-live/launcher-exit.txt", "w");
+	exit_stage(trace, "leaving_ui");
+	if (watch.announced_pid && launcher_module_running(watch.announced_pid))
 		srvPublishToSubscriber(LIVE_LAUNCHER_CLOSED, 0);
+	exit_stage(trace, "unhook_apt");
 	aptUnhook(&hook);
-	launcher_device_exit();
+	exit_stage(trace, "close_device_services");
+	if (sample_hardware)
+		launcher_device_exit();
+	exit_stage(trace, "close_graphics");
 	gfxExit();
+	exit_stage(trace, "return_to_runtime");
+	if (trace)
+		fclose(trace);
 	return 0;
 }

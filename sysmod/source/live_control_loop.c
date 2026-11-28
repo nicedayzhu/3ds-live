@@ -99,14 +99,16 @@ void poll_frame_feedback(u64 now)
  * set. */
 static void apply_screen_mask_locked(u32 mask)
 {
-	if (mask == stream.settings.screen_mask)
+	if (stream.settings.old_model || mask == stream.settings.screen_mask)
 		return;
 
-	stream.settings.screen_mask = mask;
+	__atomic_store_n(&stream.settings.screen_mask, mask, __ATOMIC_RELAXED);
+	++stream.settings.config_epoch;
+	live_repair_clear(&stream.repair_history);
 	while (stream.pending.count)
 		live_stream_discard_pending(stream.pending.head,
 					    TIMING_RECONFIGURED);
-	stream.row.base = stream.row.candidate = NULL;
+	stream.row.base = stream.row.candidate = stream.row.probe = NULL;
 }
 
 static void control_configure(const struct live_control_config *config, u64 now)
@@ -188,7 +190,25 @@ static void control_feedback(u32 sent, u32 transit, u64 now)
 			      (u64)LIVE_PEER_LEASE_SECONDS * SYSCLOCK_ARM11);
 }
 
+#ifdef LIVE_SMALL_MEMORY
+/*
+ * Old 3DS has one frame format, so the R28A acknowledgement only proves the
+ * receiver understands it. Streaming does not depend on it: a dropped ack
+ * would otherwise delay the first frame or force a fallback that no longer
+ * exists. Keeping the handler lets the player refresh the pairing.
+ */
+static void control_gray(u64 now)
+{
+	if (!stream.settings.old_model)
+		return;
+	peer_activity(now);
+}
+#endif
+
 static const struct live_control_ops control_ops = {
+#ifdef LIVE_SMALL_MEMORY
+    .ack_gray = control_gray,
+#endif
     .configure = control_configure,
     .set_mask = control_set_mask,
     .set_pacing = control_set_pacing,
@@ -242,6 +262,7 @@ static void send_status_burst(u64 *due)
 	    .video_rate = live_av_video_rate(stream.settings.rate,
 					     stream.settings.audio_enabled),
 	    .fps = stream.settings.fps,
+	    .old_model = stream.settings.old_model,
 	    .encoded_top = live_encoded_frames(0),
 	    .encoded_bottom = live_encoded_frames(1),
 	    .sent_top = stream.counters.frames[0],
@@ -290,7 +311,8 @@ static void send_status_burst(u64 *due)
 			  1000000ull / SYSCLOCK_ARM11),
 	    .compact_jpeg = stream.settings.compact_jpeg,
 	    .rows_enabled = stream.row.banks != NULL,
-	    .combined_fec = stream.settings.combined_fec,
+	    .combined_fec =
+		stream.settings.combined_fec && !stream.settings.old_model,
 	    .audio_wire_bytes = stream.audio.wire_bytes,
 	    .video_wire_bytes = stream.counters.video_wire_bytes,
 	    .pacing_mode = stream.settings.pacing_mode,

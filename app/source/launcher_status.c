@@ -38,6 +38,11 @@ static bool display_state(const char *state, const char *led,
 			*out = LAUNCHER_PAIRED;
 		else
 			return false;
+	} else if (strcmp(state, "starting") == 0 &&
+		   strcmp(led, "waiting") == 0) {
+		*out = LAUNCHER_STARTING;
+	} else if (strcmp(state, "stopping") == 0 && strcmp(led, "off") == 0) {
+		*out = LAUNCHER_STOPPING;
 	} else if (strcmp(state, "searching") == 0 &&
 		   strcmp(led, "waiting") == 0) {
 		*out = LAUNCHER_SEARCHING;

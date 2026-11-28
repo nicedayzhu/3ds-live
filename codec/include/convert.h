@@ -35,6 +35,38 @@ uint32_t fb_to_rgb565(uint16_t *dst, const uint8_t *src, uint32_t format,
 		      uint32_t cols, uint32_t rows, uint32_t stride,
 		      uint32_t step);
 
+/* Sample alternate columns and rows directly into one gray nibble per byte.
+ * The caller supplies an even physical width and 240 pixels per column. */
+uint32_t fb_to_gray4(uint8_t *dst, const uint8_t *src, uint32_t format,
+		     uint32_t cols, uint32_t stride);
+/* Keep every source pixel. Two vertical samples share one byte, even row
+ * in the low nibble. One full column occupies the same 120 bytes as above. */
+uint32_t fb_to_gray4_native(uint8_t *dst, const uint8_t *src, uint32_t format,
+			    uint32_t cols, uint32_t stride);
+/* Sample the 400x240 LCD to 250x150 using pixel centers. src starts at
+ * physical column first, dst addresses the complete packed 18,750-byte
+ * output. Calls on consecutive groups may have any group width. */
+void fb_to_gray4_mid_group(uint8_t *dst, const uint8_t *src, unsigned format,
+			   unsigned first, unsigned cols, unsigned pitch);
+
+/* Convert a top-screen JPEG band from left to right. bottom starts at its
+ * lowest pixel. bottom and pitch are four-byte aligned. Each of count
+ * eight-line groups occupies one 400-word MCU
+ * row in dst, top first, with the lowest pixel in the low nibble. */
+void fb_bgr8_gray4_band(uint32_t *dst, const uint8_t *bottom, unsigned pitch,
+			unsigned cols, unsigned count);
+
+/* Old 3DS quarter reader: every second pixel of BGR8, one four-bit sample
+ * each. dst receives 60 bytes per column (two rows per byte, smaller row in
+ * the low nibble), so 200 columns fill LIVE_GRAY_QUARTER_BYTES. src starts at
+ * the first source column and the second column of the pair is skipped. */
+void fb_bgr8_gray4_quarter(uint8_t *dst, const uint8_t *src, uint32_t pitch,
+			   uint32_t cols);
+/* The same reader for any GSPGPU framebuffer format. RGBA8/RGB565/RGB5A1/
+ * RGBA4 go through a byte-wise sampler; BGR8 keeps the fast loop. */
+void fb_to_gray4_quarter(uint8_t *dst, const uint8_t *src, uint32_t format,
+			 uint32_t pitch, uint32_t cols);
+
 /* One column of `rows` pixels to RGB565 (step 1). Returns 0 for an unknown
  * format. */
 int fb_column_to_rgb565(uint16_t *dst, const uint8_t *src, uint32_t format,

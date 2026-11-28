@@ -1,0 +1,5 @@
+#ifndef LIVE_SMALL_MEMORY_H
+#define LIVE_SMALL_MEMORY_H
+#define LIVE_SMALL_HEAP_BYTES (72u * 1024u)
+#define LIVE_SMALL_SOC_BYTES (64u * 1024u)
+#endif

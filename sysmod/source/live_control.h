@@ -27,6 +27,8 @@ struct live_control_ops {
 	void (*set_mask)(uint32_t mask, uint64_t now);
 	void (*set_pacing)(unsigned mode, uint64_t now);
 	void (*ack_r20)(uint64_t now);
+	/* R28A: the receiver understands the Old 3DS gray JPEG frames. */
+	void (*ack_gray)(uint64_t now);
 	void (*repair_peer)(uint64_t now);
 	void (*repair_request)(const uint8_t *msg, int size, uint64_t now);
 	void (*ack_rows)(uint32_t flags, uint32_t sequence, uint64_t now);

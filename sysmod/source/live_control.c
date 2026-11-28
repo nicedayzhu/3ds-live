@@ -78,6 +78,11 @@ bool live_control_handle(const uint8_t *msg, int size, uint64_t now,
 		return true;
 	}
 
+	if (size == 12 && is_tag(msg, size, "R28A")) {
+		if (get32(msg + 8) == 1 && ops->ack_gray)
+			ops->ack_gray(now);
+		return true;
+	}
 	if (size == 12 && is_tag(msg, size, "R20A")) {
 		if (get32(msg + 8) == 1 && ops->ack_r20)
 			ops->ack_r20(now);

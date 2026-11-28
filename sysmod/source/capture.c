@@ -119,7 +119,7 @@ static bool framebuffer_mapped(Handle app, u32 va, u32 bytes)
 }
 
 static Handle start_display_dma(const Screen *screen, Handle source,
-				u32 address)
+				u32 address, bool dest_may_be_dirty)
 {
 	Handle dma = 0;
 	DmaConfig config;
@@ -127,7 +127,8 @@ static Handle start_display_dma(const Screen *screen, Handle source,
 	config.flags = 0;
 	// Only touch the destination cache after establishing a readable
 	// source.
-	if (R_FAILED(svcInvalidateProcessDataCache(
+	if (dest_may_be_dirty &&
+	    R_FAILED(svcInvalidateProcessDataCache(
 		CUR_PROCESS_HANDLE, (u32)screen->pixels, screen->bytes)))
 		return 0;
 	if (R_FAILED(svcStartInterProcessDma(&dma, CUR_PROCESS_HANDLE,
@@ -137,6 +138,9 @@ static Handle start_display_dma(const Screen *screen, Handle source,
 	return dma;
 }
 
+#ifndef LIVE_SMALL_MEMORY
+/* Whole-frame DMA into the screen buffer. Only the New 3DS poller copies a
+ * complete LCD at once; the Old 3DS module reads bands or columns directly. */
 static Handle copy_display(const Screen *screen)
 {
 	if (in_vram(screen->addr)) {
@@ -144,7 +148,7 @@ static Handle copy_display(const Screen *screen)
 		if (screen->bytes > VRAM_BYTES - offset)
 			return 0;
 		return start_display_dma(screen, CUR_PROCESS_HANDLE,
-					 VRAM_MAPPED + offset);
+					 VRAM_MAPPED + offset, true);
 	}
 	const u32 appBytes = OS_KernelConfig->memregion_sz[0];
 	if (screen->addr < FCRAM_PHYS || screen->bytes > appBytes)
@@ -163,7 +167,7 @@ static Handle copy_display(const Screen *screen)
 		const u32 va = bases[i] + offset;
 		if (!framebuffer_mapped(app, va, screen->bytes))
 			continue;
-		dma = start_display_dma(screen, app, va);
+		dma = start_display_dma(screen, app, va, true);
 		if (dma) {
 			appBase = bases[i];
 			break;
@@ -176,7 +180,340 @@ static Handle copy_display(const Screen *screen)
 		appPid = appBase = 0;
 	return dma;
 }
+#endif /* !LIVE_SMALL_MEMORY */
 
+#ifdef LIVE_SMALL_MEMORY
+#include "small_video.h"
+#include "capture_trace.h"
+#include "session_report.h"
+#include "live_stream_internal.h"
+#include "convert.h"
+struct capture_trace small_capture_trace;
+
+static u32 trace_time_us(u64 tick)
+{
+	return (u32)((tick - stream.runtime.started) * 1000000ull /
+		     SYSCLOCK_ARM11);
+}
+
+/* Encoder diagnostics clock: the same session microsecond scale the trace
+ * uses, so the per-block split lines up with the per-frame times. */
+static u32 gray_clock_us(void)
+{
+	return trace_time_us(svcGetSystemTick());
+}
+static u32 captureGeneration;
+static u64 lastKick;
+bool small_capture_current(u32 generation)
+{
+	/* A queued wake can outlive HOME invalidation and observe the new
+	 * generation while the LCDs are still changing owners. */
+	return !live_stream_capture_paused() && live_peer_ready() &&
+	       !__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) &&
+	       generation ==
+		   __atomic_load_n(&captureGeneration, __ATOMIC_ACQUIRE);
+}
+
+static bool finish_group(Handle dma, u8 *chunk, u32 bytes, u32 generation,
+			 bool (*current)(u32))
+{
+	if (!dma)
+		return false;
+	DmaState state;
+	const u64 deadline = svcGetSystemTick() + SYSCLOCK_ARM11 / 40;
+	bool done = false;
+	while (R_SUCCEEDED(svcGetDmaState(&state, dma))) {
+		if (state == DMASTATE_DONE) {
+			done = true;
+			break;
+		}
+		if (svcGetSystemTick() >= deadline || !current(generation))
+			break;
+		svcSleepThread(50000);
+	}
+	if (!done)
+		svcStopDma(dma);
+	svcCloseHandle(dma);
+	return done && R_SUCCEEDED(svcInvalidateProcessDataCache(
+			   CUR_PROCESS_HANDLE, (u32)chunk, bytes));
+}
+
+/* Keep the checked source handle only until this single LCD capture ends.
+ * Validation and address resolution need not be repeated for every group. */
+static Handle native_first_group(u32 addr, u32 span, const Screen *block,
+				 Handle *source, u32 *va)
+{
+	if (in_vram(addr)) {
+		*va = VRAM_MAPPED + (addr - VRAM_PHYS);
+		*source = CUR_PROCESS_HANDLE;
+		return start_display_dma(block, *source, *va, true);
+	}
+	const u32 app_bytes = OS_KernelConfig->memregion_sz[0];
+	if (addr < FCRAM_PHYS || span > app_bytes ||
+	    addr - FCRAM_PHYS > app_bytes - span)
+		return 0;
+	Handle app = open_display_application();
+	if (!app)
+		return 0;
+	/* A readable mapping can still reject DMA. Try both aliases before
+	 * dropping the frame, preferring the most recently working one. */
+	const u32 first = appBase == 0x30000000u ? 0x30000000u : 0x14000000u;
+	const u32 bases[] = {first,
+			     first == 0x14000000u ? 0x30000000u : 0x14000000u};
+	for (unsigned i = 0; i < 2; ++i) {
+		*va = bases[i] + (addr - FCRAM_PHYS);
+		if (!framebuffer_mapped(app, *va, span))
+			continue;
+		Handle dma = start_display_dma(block, app, *va, true);
+		if (dma) {
+			appBase = bases[i];
+			*source = app;
+			return dma;
+		}
+	}
+	svcCloseHandle(app);
+	appBase = appPid = 0;
+	return 0;
+}
+
+/* The encoder's output bank is idle until small_capture_gray_top returns.
+ * Its published and in-flight frames have their own copies. Round the
+ * scratch inward to whole cache lines before invalidating it for DMA. */
+struct gray_group {
+	u8 *pixels;
+	unsigned columns;
+};
+
+/* A DMA group must hold whole sample pairs so the quarter reader never has
+ * to split a pair across two transfers. */
+static unsigned even_columns(unsigned columns)
+{
+	return columns > 2u ? columns & ~1u : 2u;
+}
+
+/*
+ * Copy the top screen in column groups and pack four-bit luma straight from
+ * the copied pixels. Only one pixel in four is sampled, so the conversion is
+ * a quarter of the frame; the DMA still moves complete columns because they
+ * are contiguous.
+ */
+static bool native_dma_frame(u8 *dst, u32 addr, u32 span, u32 format,
+			     u32 row_bytes, u32 pitch, unsigned columns,
+			     u32 generation, bool (*current)(u32),
+			     u64 *wait_ticks, u64 *sample_ticks)
+{
+	if (!current(generation))
+		return false;
+	struct live_gray_capture_stats *stats =
+	    &stream.counters.top_capture.gray_capture;
+	uintptr_t bank = (uintptr_t)stream.buffers.gray_dma_scratch;
+	u8 *aligned = (u8 *)((bank + 31u) & ~(uintptr_t)31u);
+	size_t capacity = (bank + sizeof stream.buffers.gray_dma_scratch -
+			   (uintptr_t)aligned) &
+			  ~(size_t)31u;
+	u8 *dmaChunk = live_jpeg_capture_scratch();
+	struct gray_group groups[2] = {
+	    {dmaChunk,
+	     even_columns(1 + (LIVE_SMALL_JPEG_BYTES - row_bytes) / pitch)},
+	    {aligned, even_columns(1 + (capacity - row_bytes) / pitch)}};
+	unsigned first_count =
+	    columns < groups[0].columns ? columns : groups[0].columns;
+	Screen block = {.pixels = dmaChunk,
+			.bytes = (first_count - 1) * pitch + row_bytes};
+	u32 va;
+	Handle source;
+	Handle dma = native_first_group(addr, span, &block, &source, &va);
+	if (!dma)
+		return false;
+	unsigned next = 0, x = 0;
+	bool ok = true;
+	while (x < columns && current(generation)) {
+		struct gray_group *g = &groups[next];
+		unsigned n =
+		    columns - x < g->columns ? columns - x : g->columns;
+		u32 bytes = (n - 1) * pitch + row_bytes;
+		u64 wait = svcGetSystemTick();
+		ok = finish_group(dma, g->pixels, bytes, generation, current);
+		dma = 0;
+		*wait_ticks += svcGetSystemTick() - wait;
+		if (!ok)
+			break;
+		stats->dma_groups++;
+		stats->dma_bytes += bytes;
+		if (!current(generation))
+			break;
+		next ^= 1;
+		unsigned left = columns - x - n;
+		if (left) {
+			struct gray_group *ahead = &groups[next];
+			unsigned count =
+			    left < ahead->columns ? left : ahead->columns;
+			Screen block = {.pixels = ahead->pixels,
+					.bytes =
+					    (count - 1) * pitch + row_bytes};
+			/* Invalidate old CPU writes once per bank. Only DMA
+			 * writes it again until the encoder gets it back;
+			 * finish_group still invalidates before every read. */
+			dma = start_display_dma(&block, source,
+						va + (x + n) * pitch, x == 0);
+			if (!dma) {
+				ok = false;
+				break;
+			}
+		}
+		u64 sample = svcGetSystemTick();
+		fb_to_gray4_quarter(dst + (x / 2) * 60, g->pixels, format,
+				    pitch, n / 2);
+		*sample_ticks += svcGetSystemTick() - sample;
+		x += n;
+	}
+	if (dma) {
+		svcStopDma(dma);
+		svcCloseHandle(dma);
+	}
+	if (source != CUR_PROCESS_HANDLE) {
+		svcCloseHandle(source);
+		if (!ok)
+			appBase = appPid = 0;
+	}
+	return ok && x == columns;
+}
+
+/*
+ * Read a mapped framebuffer in place. Only the sampled pixels are touched: a
+ * quarter frame is 72 KB, which the VRAM bridge serves in about 6 ms, while
+ * copying the whole 288 KB through DMA costs the same bus time.
+ */
+static bool native_direct_frame(u8 *dst, u32 address, u32 format, u32 pitch,
+				u32 generation, bool (*current)(u32))
+{
+	const u8 *src = (const u8 *)(VRAM_MAPPED + (address - VRAM_PHYS));
+
+	/* Eight output columns per check, sixteen source columns: at most
+	 * 11 KiB of VRAM between cancellation points. */
+	for (unsigned x = 0; x < 200; x += 8) {
+		if (!current(generation))
+			return false;
+		unsigned n = 200 - x < 8 ? 200 - x : 8;
+		fb_to_gray4_quarter(dst + x * 60, src + 2 * x * pitch, format,
+				    pitch, n);
+	}
+	return true;
+}
+
+/*
+ * Reader for the native top screen: every second pixel in both directions,
+ * one four-bit luma sample each, 60 bytes per column with the smaller row in
+ * the low nibble. An FCRAM framebuffer is copied in groups by DMA; mapped
+ * VRAM is read in place. Cancellation (HOME, stop, format change) aborts the
+ * frame instead of publishing a torn one.
+ */
+bool small_capture_gray_top(u8 *gray, u32 generation, bool (*current)(u32),
+			    bool *vram)
+{
+	const volatile u32 *lcd = (const volatile u32 *)0x1EF00400u;
+	const u32 mode = lcd[0x70 / 4], stride = lcd[0x90 / 4];
+	const u32 address = lcd[(lcd[0x78 / 4] & 1) ? 0x6C / 4 : 0x68 / 4];
+	const u32 format = mode & 7;
+	const u32 row_bytes = 240 * (format == 0 ? 4 : format == 1 ? 3 : 2);
+	enum { columns = 400 };
+	const bool mapped_vram = in_vram(address);
+	if (vram)
+		*vram = mapped_vram;
+	if (format > 4 || stride < row_bytes ||
+	    stride > LIVE_CAPTURE_MAX_STRIDE)
+		return false;
+	const u32 pitch = !(mode & 0x60) ? 2 * stride : stride;
+	const u32 span = (columns - 1) * pitch + row_bytes;
+	if ((u64)address + span > UINT32_MAX)
+		return false;
+	if (mapped_vram && span > VRAM_BYTES - (address - VRAM_PHYS))
+		return false;
+	struct live_gray_capture_stats *s =
+	    &stream.counters.top_capture.gray_capture;
+	u64 sample = 0, wait = 0;
+	s->attempts++;
+	s->format_frames[format]++;
+	if (pitch != stride)
+		s->wide_frames++;
+	bool copied = false;
+	/*
+	 * A mapped VRAM framebuffer is read in place: 72 KB of quarter-frame
+	 * samples at the ~13 MB/s the VRAM bridge serves costs about 6 ms,
+	 * whereas a DMA of the whole 288 KB frame still pays that bus time.
+	 * FCRAM is the other way round (the application's mapping is not ours
+	 * to read), so those frames are copied by DMA and sampled from FCRAM.
+	 */
+	if (!mapped_vram)
+		copied = native_dma_frame(gray, address, span, format,
+					  row_bytes, pitch, columns, generation,
+					  current, &wait, &sample);
+	if (copied)
+		s->dma_frames++;
+	else if (current(generation))
+		s->dma_failures++;
+	if (!copied && current(generation)) {
+		u64 begin = svcGetSystemTick();
+		copied = native_direct_frame(gray, address, format, pitch,
+					     generation, current);
+		sample += svcGetSystemTick() - begin;
+		if (copied)
+			s->direct_frames++;
+	}
+	s->sample_us += sample * 1000000ull / SYSCLOCK_ARM11;
+	s->dma_wait_us += wait * 1000000ull / SYSCLOCK_ARM11;
+	if (!current(generation)) {
+		s->cancelled++;
+		return false;
+	}
+	return copied && lcd[0x70 / 4] == mode && lcd[0x90 / 4] == stride;
+}
+
+void small_capture_reset_app(void)
+{
+	appBase = appPid = 0;
+	nextAppLookup = 0;
+}
+
+/* The main thread owns lastKick. Leave the notification loop responsive
+ * during a long interval and preserve the absolute deadline after jitter. */
+u64 capture_top_sleep_ns(void)
+{
+	const u64 period = SYSCLOCK_ARM11 / live_fps();
+	const u64 elapsed = svcGetSystemTick() - lastKick;
+	if (elapsed >= period)
+		return 0;
+	const u64 ns = (period - elapsed) * 1000000000ull / SYSCLOCK_ARM11;
+	return ns < 12000000 ? ns : 12000000;
+}
+
+static void small_capture_main(void *unused)
+{
+	(void)unused;
+	u32 seen = 0;
+	while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
+		u32 wait_start = trace_time_us(svcGetSystemTick());
+		LightEvent_Wait(&frameReady);
+		u32 first_signal =
+		    capture_trace_take_signal(&small_capture_trace);
+		u64 woke = svcGetSystemTick();
+		capture_trace_wake(&small_capture_trace, wait_start,
+				   first_signal, trace_time_us(woke));
+		u32 generation =
+		    __atomic_load_n(&captureGeneration, __ATOMIC_ACQUIRE);
+		if (small_capture_current(generation)) {
+			if (seen != generation) {
+				small_capture_reset_app();
+				seen = generation;
+			}
+			small_video_frame(timestamp(svcGetSystemTick()),
+					  generation);
+		}
+		capture_trace_finish(&small_capture_trace,
+				     trace_time_us(svcGetSystemTick()));
+	}
+}
+#else
 // A screen's one DMA buffer stays owned by the converter until it publishes the
 // result. The display poller can still observe swaps on both LCDs while RGB ->
 // YCbCr is running.
@@ -218,7 +555,7 @@ static void defer_retry(Screen *s, u64 now)
 	s->retryAfter = now + (u64)SYSCLOCK_ARM11 * s->retryDelayUs / 1000000u;
 }
 
-static void poll_screen(unsigned index, u64 now)
+static void poll_screen(unsigned index, u64 now, bool enabled)
 {
 	Screen *s = &screens[index];
 	const volatile u32 *lcd =
@@ -286,6 +623,12 @@ static void poll_screen(unsigned index, u64 now)
 	}
 	if (conversion != BUFFER_FREE)
 		__atomic_store_n(&s->conversion, BUFFER_FREE, __ATOMIC_RELEASE);
+	if (!enabled) {
+		s->valid = false;
+		s->captured = 0;
+		release_pixels(s);
+		return;
+	}
 	if (now - s->modeChanged < SYSCLOCK_ARM11 / 5)
 		return;
 	const unsigned format = mode & 7;
@@ -330,6 +673,8 @@ static void poll_screen(unsigned index, u64 now)
 	} else
 		defer_retry(s, now);
 }
+
+#endif
 
 static bool dsp_running(void)
 {
@@ -398,7 +743,7 @@ static void audio_main(void *unused)
 	}
 }
 
-bool capture_start(void)
+bool capture_start(bool old_model)
 {
 	memset(screens, 0, sizeof screens);
 	appPid = appBase = 0;
@@ -406,12 +751,43 @@ bool capture_start(void)
 	epoch = svcGetSystemTick();
 	__atomic_store_n(&stopping, false, __ATOMIC_RELEASE);
 	LightEvent_Init(&frameReady, RESET_ONESHOT);
-	converter = threadCreate(convert_main, NULL, 8192, 0x30, 2, false);
-	if (!converter)
+#ifdef LIVE_SMALL_MEMORY
+	(void)old_model;
+	lastKick = 0;
+	/* Per-block JPEG diagnostics for live-stats.txt. */
+	live_jpeg_gray4_bind_clock(gray_clock_us);
+	capture_trace_reset(&small_capture_trace, stream.runtime.session,
+			    trace_time_us(epoch));
+	__atomic_add_fetch(&captureGeneration, 1, __ATOMIC_RELEASE);
+	/* The JPEG runs on the system core, the capture read on core 1. */
+	if (!small_video_encoder_start())
+		return false;
+	/*
+	 * The sender shares core 1 and outranks the capture worker: its
+	 * sendto calls must not slip past the next 30 Hz slot. The capture
+	 * worker's own budget is a quarter frame, so it can wait.
+	 */
+	converter =
+	    threadCreate(small_capture_main, NULL, 8192, 0x3f, 1, false);
+#else
+	if (old_model)
+		converter =
+		    threadCreate(convert_main, NULL, 8192, 0x3e, 1, false);
+	else
+		converter =
+		    threadCreate(convert_main, NULL, 8192, 0x30, 2, false);
+	if (!converter && !old_model)
 		converter =
 		    threadCreate(convert_main, NULL, 8192, 0x3f, 1, false);
-	if (!converter)
+#endif
+	if (!converter) {
+#ifdef LIVE_SMALL_MEMORY
+		small_video_encoder_stop();
+#endif
 		return false;
+	}
+	if (!live_audio_active())
+		return true;
 	// A DSP mix block lasts 4.89 ms. Poll above the display/DMA thread
 	// (0x28) so video work cannot postpone both reads past the buffer's
 	// next overwrite.
@@ -421,6 +797,10 @@ bool capture_start(void)
 
 void capture_invalidate(void)
 {
+#ifdef LIVE_SMALL_MEMORY
+	__atomic_add_fetch(&captureGeneration, 1, __ATOMIC_RELEASE);
+	__atomic_store_n(&audioReset, true, __ATOMIC_RELEASE);
+#else
 	appPid = appBase = 0;
 	nextAppLookup = 0;
 	live_schedule(0, 0, 0, 0);
@@ -447,6 +827,7 @@ void capture_invalidate(void)
 		s->lastPoll = 0;
 		s->modeChanged = now;
 	}
+#endif
 }
 
 void capture_reset(void)
@@ -464,17 +845,33 @@ void capture_reset(void)
 
 void capture_poll(void)
 {
+#ifdef LIVE_SMALL_MEMORY
 	const u64 now = svcGetSystemTick();
-	poll_screen(0, now);
-	poll_screen(1, svcGetSystemTick());
+	const u64 period = SYSCLOCK_ARM11 / live_fps();
+	if (now - lastKick >= period) {
+		if (stream.settings.old_model && lastKick)
+			lastKick += ((now - lastKick) / period) * period;
+		else
+			lastKick = now;
+		capture_trace_signal(&small_capture_trace,
+				     trace_time_us(svcGetSystemTick()));
+		LightEvent_Signal(&frameReady);
+	}
+#else
+	const u64 now = svcGetSystemTick();
+	const u32 selected = live_screen_mask();
+	poll_screen(0, now, selected & 1);
+	poll_screen(1, svcGetSystemTick(), selected & 2);
 	const u32 mask =
 	    (screens[0].valid ? 1 : 0) | (screens[1].valid ? 2 : 0);
 	live_schedule(timestamp(now), screens[0].submittedPts,
 		      screens[1].submittedPts, mask);
+#endif
 }
 
-void capture_stop(void)
+bool capture_stop(void)
 {
+	bool saved = true;
 	__atomic_store_n(&stopping, true, __ATOMIC_RELEASE);
 	if (converter) {
 		LightEvent_Signal(&frameReady);
@@ -482,11 +879,37 @@ void capture_stop(void)
 		threadFree(converter);
 		converter = NULL;
 	}
+#ifdef LIVE_SMALL_MEMORY
+	small_video_encoder_stop();
+#endif
 	if (audioThread) {
 		threadJoin(audioThread, U64_MAX);
 		threadFree(audioThread);
 		audioThread = NULL;
 	}
+#ifdef LIVE_SMALL_MEMORY
+	if (small_capture_trace.session && small_capture_trace.attempts &&
+	    stream.settings.old_model) {
+		char path[88];
+		snprintf(
+		    path, sizeof(path),
+		    "sdmc:/3ds/3ds-live/live-stats-%08lx-capture-trace.txt",
+		    (unsigned long)small_capture_trace.session);
+		char tmp[96];
+		FILE *f =
+		    live_report_stage(path, tmp) ? fopen(tmp, "wb") : NULL;
+		saved = false;
+		if (f) {
+			/* The capture worker has joined. Its pixel buffer is
+			 * free until the next session starts. */
+			setvbuf(f, (char *)small_pixels, _IOFBF, 4096);
+			bool ok = capture_trace_write(f, &small_capture_trace);
+			ok = fclose(f) == 0 && ok;
+			saved = live_report_commit(tmp, path, ok);
+		}
+		small_capture_trace.session = 0;
+	}
+#endif
 	for (unsigned i = 0; i < 2; ++i) {
 		if (screens[i].dma) {
 			svcStopDma(screens[i].dma);
@@ -495,4 +918,5 @@ void capture_stop(void)
 		release_pixels(&screens[i]);
 	}
 	memset(screens, 0, sizeof screens);
+	return saved;
 }

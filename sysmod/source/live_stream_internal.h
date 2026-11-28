@@ -10,6 +10,7 @@
 
 #include "live_audio_sender.h"
 #include "live_config.h"
+#include "live_stats.h"
 #include "live_net.h"
 #include "live_r20.h"
 #include "live_repair_tx.h"
@@ -31,9 +32,21 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef LIVE_SMALL_MEMORY
+#define MAX_JPEG LIVE_SMALL_JPEG_BYTES
+#else
 #define MAX_JPEG LIVE_JPEG_MAX_BYTES
+#endif
 
 struct stream_counters {
+#ifdef LIVE_SMALL_MEMORY
+	u8 top_started[LIVE_TOP_TRACKED_SEQUENCES / 8u];
+	u8 top_completed[LIVE_TOP_TRACKED_SEQUENCES / 8u];
+	struct live_gray_window gray_windows[LIVE_GRAY_WINDOWS];
+	struct live_gray_display_event display_events[LIVE_GRAY_DISPLAY_EVENTS];
+	u32 display_event_count;
+#endif
+	struct live_top_capture_stats top_capture;
 	u32 attempts[2], jpeg_frames[2], max_us[2], max_bytes[2];
 	u32 convert_count[2], convert_max_us[2];
 	u64 sum_us[2], convert_sum_us[2], changed_mcus[2], converted_mcus[2];
@@ -42,6 +55,9 @@ struct stream_counters {
 	u32 source_reuse[2], last_source[2], frames[2];
 	u32 replaced, errors, expired, oversize, retries, pairs;
 	u32 send_calls, send_max_us, last_encode_us[2];
+#ifdef LIVE_SMALL_MEMORY
+	u32 sender_turns;
+#endif
 	u32 feedback_count, config_changes, rate_pending_kept,
 	    rate_encoding_kept;
 	u64 send_sum_us, video_wire_bytes, compact_saved_bytes;
@@ -50,6 +66,13 @@ struct stream_counters {
 };
 
 struct stream_settings {
+	/*
+	 * Old 3DS runs one capture worker on core 1 instead of the New 3DS
+	 * encoder pair. It streams a 200x120 box-filtered top screen as a
+	 * single-component JPEG at 30 FPS, so every pair-shaped setting
+	 * (dual panels, row reuse, R20, repair, audio) is forced off.
+	 */
+	bool old_model;
 	bool enabled;
 	bool compact_jpeg;
 	bool audio_enabled;
@@ -69,7 +92,17 @@ struct stream_buffers {
 	LiveJpegSource *raw_sources[2];
 	LiveJpegFrame *raw_working[2];
 	size_t raw_bytes[2];
-	_Alignas(LZ4_stream_t) u8 encoded[2][MAX_JPEG];
+	union {
+		_Alignas(LZ4_stream_t) u8 encoded[2][MAX_JPEG];
+#ifdef LIVE_SMALL_MEMORY
+		/* During gray capture the encoder is idle and both output
+		 * banks can stage a DMA transfer. */
+		u8 gray_dma_scratch[2 * MAX_JPEG];
+		/* Banded capture uses bank 0 as aligned gray words and writes
+		 * its JPEG to bank 1. The sender owns separate storage. */
+		u32 gray_band_words[MAX_JPEG / sizeof(u32)];
+#endif
+	};
 	u8 pending_bytes[2 * MAX_JPEG];
 	u8 send_arena[2 * MAX_JPEG];
 };
@@ -86,10 +119,14 @@ struct stream_runtime {
 	u32 plan_mask;
 	u32 sequence;
 	u32 session;
-	u64 started;
+	u64 started, stop_requested;
+#ifdef LIVE_SMALL_MEMORY
+	u32 hotkey_us, hotkey_max, hotkey_count;
+#endif
 	LightLock lock;
 	LightLock raw_locks[2];
 	LightEvent events[3];
+	LightEvent sender_wake;
 	Thread worker;
 	Thread encoders[2];
 	s32 encoder_cores[2];

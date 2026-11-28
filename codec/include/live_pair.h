@@ -7,6 +7,17 @@
 #define LIVE_CHUNK 1168u
 #define LIVE_PARITY 2u
 #define LIVE_PAIR_PARITY 4u
+/*
+ * Media datagram headers, counted after the four-byte tag:
+ *   live 32 bytes: session, seq, pts, top size, bottom size, index, fps
+ *   split 36 bytes: the same, plus the lower-panel capture timestamp.
+ * Top-only tags (R15/R26..R28/R31/R32) use the split header, and that last
+ * word must be zero because there is no lower panel. The Qt receiver rejects
+ * a top-only datagram whose last word is non-zero and starts the payload at
+ * byte 36, so these two values must match live/qt/transport.cpp.
+ */
+#define LIVE_MEDIA_HEADER 32u
+#define LIVE_SPLIT_HEADER 36u
 #define LIVE_MIN_RATE 400000u
 #define LIVE_MAX_RATE 2000000u
 static inline uint32_t live_data_packets(uint32_t bytes)
@@ -17,6 +28,32 @@ static inline uint32_t live_parity_packets(uint32_t data_packets,
 					   uint32_t stripes)
 {
 	return data_packets < stripes ? data_packets : stripes;
+}
+/* A single full fragment already is
+ * its own parity packet. Only short or multi-fragment stripes need scratch. */
+static inline const uint8_t *live_top_parity(const uint8_t *top, uint32_t bytes,
+					     unsigned stripe, unsigned stripes,
+					     uint8_t *scratch)
+{
+	if (stripe >= stripes || stripes > LIVE_PAIR_PARITY ||
+	    stripe * LIVE_CHUNK >= bytes)
+		return NULL;
+	const unsigned skip = stripes * LIVE_CHUNK;
+	const uint8_t *src = top + stripe * LIVE_CHUNK;
+	unsigned left = bytes - stripe * LIVE_CHUNK;
+	if (left >= LIVE_CHUNK && left <= skip)
+		return src;
+	unsigned first = left < LIVE_CHUNK ? left : LIVE_CHUNK;
+	memcpy(scratch, src, first);
+	memset(scratch + first, 0, LIVE_CHUNK - first);
+	while (left > skip) {
+		left -= skip;
+		src += skip;
+		unsigned len = left < LIVE_CHUNK ? left : LIVE_CHUNK;
+		for (unsigned i = 0; i < len; ++i)
+			scratch[i] ^= src[i];
+	}
+	return scratch;
 }
 /* A stripe with no data has no recovery value. Every populated stripe
  * keeps its existing full-size parity packet, even for a tiny final JPEG. */

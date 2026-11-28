@@ -164,6 +164,7 @@ static u32 state_accent(const LauncherView *v)
 		switch (v->module.state) {
 		case LAUNCHER_READY:
 			return BLUE;
+		case LAUNCHER_STARTING:
 		case LAUNCHER_SEARCHING:
 		case LAUNCHER_PAIRED:
 			return AMBER;
@@ -251,6 +252,7 @@ static const char *led_reading(const LauncherView *v, const LauncherText *text,
 		*color = 0x2869AD;
 		return text->led_blue;
 	case LAUNCHER_PAIRED:
+	case LAUNCHER_STARTING:
 	case LAUNCHER_SEARCHING:
 		*color = 0x9B641C;
 		return text->led_amber;
@@ -291,7 +293,7 @@ static void bottom_screen(Screen s, const LauncherView *v,
 	rect(s, 20, 99, 280, 1, 0xCFDAD2);
 	const bool system_error =
 	    v->page == UI_ROMFS || v->page == UI_LAUNCH ||
-	    v->page == UI_MODEL_QUERY ||
+	    v->page == UI_RESOURCES ||
 	    (v->page == UI_LIVE && v->module.state == LAUNCHER_ERROR);
 	if (system_error || v->page == UI_INSTALL) {
 		char code[20];
@@ -319,7 +321,12 @@ static void bottom_screen(Screen s, const LauncherView *v,
 	outline(s, 20, 174 + inset, 58, 25, 0x8BA496);
 	label(s, 29, 192 + inset, SMALL, INK, "START");
 	label(s, 89, 193 + inset, BODY, INK, text->close);
-	if (v->page == UI_LIVE)
+	if (v->page == UI_LIVE && v->gray_jpeg) {
+		const char *hint = v->language == LAUNCHER_LANG_ZH
+				       ? "上屏灰度   400x240   目标 30 FPS"
+				       : "Top gray   400x240   Target 30 FPS";
+		label(s, 20, 220, SMALL, SECONDARY, hint);
+	} else if (v->page == UI_LIVE)
 		label(s, 20, 220, SMALL, SECONDARY, text->in_game);
 }
 

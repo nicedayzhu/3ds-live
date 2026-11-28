@@ -9,7 +9,6 @@ typedef enum {
 	UI_STARTING,
 	UI_WAIT_STATUS,
 	UI_LIVE,
-	UI_OLD_MODEL,
 	UI_ROMFS,
 	UI_BUNDLE,
 	UI_CONFLICT,
@@ -17,7 +16,7 @@ typedef enum {
 	UI_OLD_BUSY,
 	UI_REBOOT,
 	UI_LAUNCH,
-	UI_MODEL_QUERY
+	UI_RESOURCES
 } LauncherPage;
 
 typedef struct {
@@ -26,6 +25,7 @@ typedef struct {
 	LauncherDevice device;
 	uint32_t detail;
 	LauncherLanguage language;
+	bool gray_jpeg;
 } LauncherView;
 
 /* A null previous view repaints both screens after start or system restore. */
