@@ -29,6 +29,9 @@ class Pipeline {
     Timeline &timeline;
     QString models;
     std::atomic<int> scale;
+    /* Old 3DS: the stream carries only the top panel, so every composed
+     * canvas is 400x240 instead of the stacked 400x480. */
+    std::atomic<bool> topOnly{false};
     std::mutex mutex;
     std::condition_variable decodeReady, enhanceReady, motionReady;
     bool done = false, preparing = false, strictPicture = false;
@@ -56,6 +59,7 @@ class Pipeline {
     Pipeline(Timeline &timeline, QString models, int scale, QString mode, QString motion, QString rifePrecision = {});
     ~Pipeline();
     void resetSession(quint32 session);
+    void setTopOnly(bool single);
     void submit(Pair pair, SourceFrame source);
     void configure(QString mode, QString motion, int outputScale, QString rifePrecision = {});
     QJsonObject stats();

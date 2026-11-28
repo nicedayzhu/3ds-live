@@ -56,7 +56,7 @@ qint64 Timeline::observe(quint32 raw, qint64 wall) {
     return pts;
 }
 SourceFrame Timeline::arrival(quint32 id, quint32 seq, quint32 raw, qint64 wall, int panelMask,
-                              std::optional<quint32> bottomPts) {
+                              std::optional<quint32> bottomPts, const char *topCodec, int topBytes) {
     std::lock_guard lock(mutex);
     SourceFrame source{id, seq, observe(raw, wall), wall};
     if (!panelMask) {
@@ -67,7 +67,12 @@ SourceFrame Timeline::arrival(quint32 id, quint32 seq, quint32 raw, qint64 wall,
         if (panelMask & (1 << i)) {
             const qint64 pts = source.pts + (i && bottomPts ? qint32(*bottomPts - raw) : 0);
             source.panels[i] = PanelStamp{seq, pts};
-            diagnostics.add({i ? "arrive_bottom" : "arrive_top", source, wall, pts + offset + delay});
+            TraceEvent event{i ? "arrive_bottom" : "arrive_top", source, wall, pts + offset + delay};
+            if (!i) {
+                event.wireCodec = topCodec;
+                event.wireBytes = topBytes;
+            }
+            diagnostics.add(std::move(event));
         }
     return source;
 }
@@ -280,14 +285,21 @@ PresentedFrame Timeline::present(int *nextWakeMs) {
                     f.source,    im,   f.quality.isEmpty() ? QStringLiteral("original") : f.quality,
                     f.synthetic, wall, 0, updates, f.generatedPanels & 3};
                 if (!newSession && !choices.empty() && !lastRealCanvas.isNull()) {
+                    /* A single-panel (Old 3DS) canvas has no lower half to
+                     * patch: the whole image is the top screen. */
+                    const int canvasScale = std::max(1, next.image.width() / 400);
+                    const bool stacked = next.image.height() >= 480 * canvasScale;
+                    const int panelHeight = stacked ? next.image.height() / 2 : next.image.height();
                     for (int i = 0; i < 2; ++i) {
+                        if (i && !stacked) break;
                         const bool stale = !f.synthetic && lastPanels[i] &&
                             (!f.source.panels[i] || f.source.panels[i]->pts < lastPanels[i]->pts);
                         const bool holdTop = i == 0 && holdingGeneratedTop && !((updates | next.generatedPanels) & 1);
                         if (!stale && !holdTop) continue;
                         const QImage &previous = i ? lastRealCanvas : choices.back().image;
-                        const QRect dest(0, i * next.image.height()/2, next.image.width(), next.image.height()/2);
-                        const QRect src(0, i * previous.height()/2, previous.width(), previous.height()/2);
+                        const int previousPanel = stacked ? previous.height() / 2 : previous.height();
+                        const QRect dest(0, i * panelHeight, next.image.width(), panelHeight);
+                        const QRect src(0, i * previousPanel, previous.width(), previousPanel);
                         QPainter painter(&next.image);
                         painter.drawImage(dest, previous, src);
                         if (stale) {

@@ -1,6 +1,8 @@
 #include "receiver.h"
 #include "live_jpeg_wire.h"
 #include "live_pair.h"
+#include "live_tile_wire.h"
+#include "live_gray.h"
 #include "wlan_stream.h"
 #include <QNetworkDatagram>
 #include <QNetworkInterface>
@@ -135,6 +137,13 @@ void Receiver::configure(int hz, int cap, int jpegQuality, bool adaptive, int sc
         latestDelivery = {};
     }
 }
+StreamState Receiver::streamState(qint64 now) const {
+    if (endedSession.load() >= 0) return StreamState::Stopped;
+    const qint64 top = lastTopUs.load();
+    if (top) return now - top > 1200000 ? StreamState::Interrupted : StreamState::Live;
+    const qint64 packet = lastPacketUs.load();
+    return packet && now - packet < 2000000 ? StreamState::Connecting : StreamState::Waiting;
+}
 QJsonObject Receiver::stats() {
     std::lock_guard lock(mutex);
     auto report = snapshot;
@@ -144,6 +153,8 @@ QJsonObject Receiver::stats() {
     report["last_pair_us"] = lastPairUs.load();
     report["last_packet_us"] = lastPacketUs.load();
     report["last_top_us"] = lastTopUs.load();
+    const qint64 ended = endedSession.load();
+    report["handheld_ended_session"] = ended;
     return report;
 }
 void Receiver::run() {
@@ -163,6 +174,7 @@ void Receiver::run() {
         qWarning() << "Could not disable UDP connection reset reports:" << WSAGetLastError();
 #endif
     socket.setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption, 4 * 1024 * 1024);
+    const int receiveBufferBytes = socket.socketOption(QAbstractSocket::ReceiveBufferSizeSocketOption).toInt();
     {
         std::lock_guard lock(mutex);
         snapshot["udp_port"] = socket.localPort();
@@ -196,10 +208,14 @@ void Receiver::run() {
     qint64 lastPacingStatusUs = 0, lastTimingUs = 0;
     qint64 senderCountersAt = 0;
     int peerChanges = 0;
-    assembler.onIncomplete = [&](quint32 seq, quint32 pts, qint64 firstPacket, int missing) {
+    assembler.onIncomplete = [&](quint32 seq, quint32 pts, qint64 firstPacket, int missing, const QJsonObject &details) {
         TraceEvent event{"incomplete", {current.value_or(0), seq, pts, firstPacket}, clockUs()};
         event.missingFragments = missing;
+        event.fragmentLoss = details;
         timeline.diagnostics.add(std::move(event));
+    };
+    assembler.onTopDiscard = [&](const char *kind, quint32 sn, quint32 seq, quint32 pts, qint64 firstPacket) {
+        timeline.diagnostics.add({kind, {sn, seq, pts, firstPacket}, clockUs()});
     };
     QList<quint32> retired;
     qint64 bytes = 0, lastBytes = 0, tick = clockUs(), lastConfig = 0, changed = tick, lastVideo = 0,
@@ -239,7 +255,10 @@ void Receiver::run() {
         std::lock_guard lock(mutex);
         if (config.revision == requested.revision) latestDelivery = std::move(window);
     };
-    qint64 lastRowReply = 0, lastRepairReply = 0, lastDictionaryReply = 0;
+    qint64 lastTileAdvert = 0, lastTileReply = 0;
+    const char *grayAck = nullptr;
+    qint64 lastGrayReply = 0;
+    qint64 lastHalfJpegReply = 0, lastRowReply = 0, lastRepairReply = 0, lastDictionaryReply = 0;
     auto clearCapabilities = [&] {
         splitSupported = splitActive = false;
         deviceQuality.reset();
@@ -253,13 +272,20 @@ void Receiver::run() {
         lastTimingMs.reset();
         timing = {};
         lastPacingStatusUs = lastTimingUs = 0;
-        lastRowReply = lastRepairReply = lastDictionaryReply = 0;
+        lastTileAdvert = lastTileReply = 0;
+        grayAck = nullptr;
+        lastGrayReply = 0;
+        lastHalfJpegReply = lastRowReply = lastRepairReply = lastDictionaryReply = 0;
         recovery = {};
         assembler.reset();
         senderWireRate = {};
         invalidateDelivery();
     };
     qint64 jpegWireBytes = 0, compactScreens = 0, fullJpegScreens = 0;
+    qint64 tilePackedFrames = 0, tileRawFrames = 0, tileSavedBytes = 0, tileSavedPackets = 0;
+    qint64 tileGraySmoothFrames = 0, tileGrayNativeFrames = 0;
+    qint64 midGrayLz4Frames = 0, midGrayBlockFrames = 0, midGrayDictionaryFrames = 0, midGraySixFrames = 0, midGrayBytes = 0;
+    qint64 grayJpegFrames = 0, grayJpegBytes = 0, grayJpegMaxBytes = 0;
     qint64 rowSavedBytes = 0, rowDeltaScreens = 0, rowsReused = 0;
     qint64 dictionarySavedBytes = 0, dictionaryScreens = 0;
     assembler.onReference = [&](std::optional<quint32> reference) {
@@ -272,8 +298,22 @@ void Receiver::run() {
         sentAt = clockUs();
         socket.writeDatagram(message(tag, {*current, 1}), peer, remote);
     };
+    // Seed the handheld's monotonic feedback baseline, then confirm the first
+    // actual completed frame without waiting for the 1 Hz statistics report.
+    bool feedbackSeeded = false, videoConfirmed = false;
+    std::optional<quint32> lastFeedbackMs;
+    auto sendFeedback = [&](qint64 now) {
+        const auto ms = quint32(now / 1000);
+        if (!current || !remote || lastFeedbackMs == ms) return false;
+        const auto &c = assembler.counts;
+        auto b = message("R3FB", {*current, ms, quint32(c.packets), quint32(c.complete * 2),
+                                  quint32(c.incomplete * 2), quint32(lagMs)});
+        if (socket.writeDatagram(b, peer, remote) != b.size()) return false;
+        lastFeedbackMs = ms;
+        return true;
+    };
     assembler.onRepair = [&](quint32 seq, quint32 pts, const QByteArray &indices) {
-        if (!current || !remote || !assembler.repairLimit) return false;
+        if (!current || !remote || endedSession.load() >= 0 || !assembler.repairLimit) return false;
         auto nack = message("R19N", {*current, seq, pts, quint32(indices.size())}) + indices;
         return socket.writeDatagram(nack, peer, remote) == nack.size();
     };
@@ -285,6 +325,9 @@ void Receiver::run() {
     };
     assembler.onComplete = [&](const Pair &pair) {
         if (pair.screens[1].isEmpty()) return;
+        /* A dual-screen pair confirms the stacked canvas. */
+        pipeline.setTopOnly(false);
+        topOnly = false;
         const auto now = clockUs();
         if (lastVideo) {
             maxGap = std::max(maxGap, now - lastVideo);
@@ -301,6 +344,14 @@ void Receiver::run() {
     assembler.onPanels = [&](Pair update) {
         const auto now = clockUs();
         int panelMask = 0;
+        if (update.midGrayCodec) {
+            const QLatin1String codec(update.midGrayCodec);
+            if (codec == QLatin1String("LG4Z")) ++midGrayLz4Frames;
+            else if (codec == QLatin1String("LG4B")) ++midGrayBlockFrames;
+            else if (codec == QLatin1String("LG4D")) ++midGrayDictionaryFrames;
+            else if (codec == QLatin1String("LG6Q")) ++midGraySixFrames;
+            midGrayBytes += update.midGrayBytes;
+        }
         bool verifiedJpeg = false;
         for (int i = 0; i < 2; ++i) {
             const auto &wire = update.screens[i];
@@ -309,6 +360,15 @@ void Receiver::run() {
                 verifiedJpeg |= wire.endsWith("\xff\xd9");
                 jpegWireBytes += wire.size();
                 ++fullJpegScreens;
+                if (update.nativeGrayJpeg) {
+                    ++grayJpegFrames;
+                    grayJpegBytes += wire.size();
+                    grayJpegMaxBytes = std::max<qint64>(grayJpegMaxBytes, wire.size());
+                    /* R28 carries one native top panel: the player shows a
+                     * 400x240 canvas instead of stacking a blank lower half. */
+                    pipeline.setTopOnly(true);
+                    topOnly = true;
+                }
             } else if (wire.size() >= LIVE_JPEG_WIRE_HEADER_SIZE + 3 &&
                        wire.startsWith("R8J1") && wire[4] == LIVE_JPEG_WIRE_LAYOUT &&
                        qFromLittleEndian<quint16>(wire.constData() + 6) == (i ? 320 : 400) &&
@@ -333,6 +393,19 @@ void Receiver::run() {
                     ++compactScreens;
                 }
             }
+            if (i == 0 && wire.startsWith("LTCZ") && wire.size() <= LIVE_TILE_PACK_LIMIT) {
+                ++tilePackedFrames;
+                tileSavedBytes += LIVE_TOP_TILE_BYTES - wire.size();
+                const auto chunks = live_data_packets(quint32(wire.size()));
+                tileSavedPackets += live_data_packets(LIVE_TOP_TILE_BYTES) + LIVE_PARITY -
+                                    chunks - live_parity_packets(chunks, LIVE_PARITY);
+            } else if (i == 0 && wire.startsWith("LTC1") && wire.size() == LIVE_TOP_TILE_BYTES) {
+                ++tileRawFrames;
+            } else if (i == 0 && wire.startsWith("LTG1") && wire.size() == LIVE_GRAY_TOP_BYTES) {
+                ++tileGraySmoothFrames;
+            } else if (i == 0 && wire.startsWith("LTG2") && wire.size() == LIVE_GRAY_NATIVE_BYTES) {
+                ++tileGrayNativeFrames;
+            }
             if (i == 1 && update.bottomPts) {
                 // R15 may periodically refresh a static lower screen for reconnecting clients.
                 // Its JPEG counts toward bandwidth, its unchanged capture PTS is not a new image.
@@ -346,11 +419,12 @@ void Receiver::run() {
             panelMask |= 1 << i;
         }
         if (!panelMask) return;
-        if (verifiedJpeg && handheldDiscoveryPort && sender.isNull() && !peer.isLoopback() && peer != hint) {
+        if ((verifiedJpeg || update.midGrayCodec) && handheldDiscoveryPort && sender.isNull() && !peer.isLoopback() && peer != hint) {
             hint = peer;
             prefs.setValue("lastDiscoveredHandheld", hint.toString());
         }
-        auto source = timeline.arrival(update.session, update.seq, update.pts, now, panelMask, update.bottomPts);
+        auto source = timeline.arrival(update.session, update.seq, update.pts, now, panelMask, update.bottomPts,
+                                       update.midGrayCodec, update.midGrayBytes);
         if (panelMask & 1) {
             const auto previous = lastTopUs.exchange(now);
             if (previous) intervalTopGap = std::max(intervalTopGap, now - previous);
@@ -378,14 +452,21 @@ void Receiver::run() {
     // receiver also seeds this counter from the Windows monotonic clock.
     quint32 request = quint32(clockUs() / 1000);
     int hz = 0, cap = 0, deviceMax = 2000000, mask = allFps, effective = config.rate, stable = 0;
-    Counts before;
+    Counts before, sessionBase;
     QJsonObject device, captureStats;
     std::optional<quint32> captureSampleMs;
     std::array<quint32,4> previousCapture{};
     std::array<char, 2048> buffer;
     QHostAddress ip;
     quint16 senderPort = 0;
+    qint64 previousPoll = clockUs();
     while (!stop) {
+        const qint64 poll = clockUs();
+        // The idle socket wait is at most 10 ms. Record long loop turns while
+        // video is active so a receiver scheduling stall can be checked against loss.
+        if (current && lastSeen && previousPoll - lastSeen < 2000000 && poll - previousPoll > 100000)
+            timeline.diagnostics.add({"receiver_poll_gap", {*current, 0, 0, previousPoll}, poll});
+        previousPoll = poll;
         if (!socket.hasPendingDatagrams())
             socket.waitForReadyRead(assembler.socketWaitMs(clockUs()));
         for (int n = 0; n < 256 && socket.hasPendingDatagrams(); ++n) {
@@ -395,6 +476,17 @@ void Receiver::run() {
             const QByteArrayView b(buffer.data(), size);
             const auto magic = b.first(4);
             const auto now = clockUs();
+            if (magic == "R33E") {
+                if (size == 12 && current && word(b, 0) == *current && word(b, 1) == 1 &&
+                    ip == peer && senderPort == remote && endedSession.load() < 0) {
+                    deliver();
+                    endedSession = *current;
+                    lastSeen = discoveryUntil = nextLocate = 0;
+                    timeline.diagnostics.add({"handheld_stop", {*current}, now});
+                }
+                continue;
+            }
+            if (endedSession.load() == qint64(word(b, 0))) continue;
             const bool reserved = now < discoveryUntil;
             if (reserved && (ip != discovered || senderPort != discoveryPort))
                 continue;
@@ -467,6 +559,21 @@ void Receiver::run() {
                 if (skew < -2500 || skew > 2500 || now - device["device_status_us"].toInteger() > SenderWireRate::expiryUs)
                     continue;
                 senderWireRate.observe({elapsed, word(b, 2), word(b, 3), now});
+                bytes += size + 28;
+                continue;
+            }
+            if (magic == "R25S" || magic == "R26S" || magic == "R27S" || magic == "R28S" || magic == "R31S" || magic == "R32S") {
+                if (b.size() != 12 || !current || word(b, 0) != *current || ip != peer || senderPort != remote ||
+                    now - lastSeen >= 2000000 || word(b, 1) != 1) continue;
+                if (magic != "R25S") {
+                    const char *offered = magic == "R32S" ? "R32A" : magic == "R31S" ? "R31A" :
+                                          magic == "R28S" ? "R28A" : magic == "R27S" ? "R27A" : "R26A";
+                    if (!grayAck || QLatin1String(offered) > QLatin1String(grayAck)) grayAck = offered;
+                    replyEnabled(grayAck, lastGrayReply);
+                } else {
+                    lastTileAdvert = now;
+                    replyEnabled("R25A", lastTileReply);
+                }
                 bytes += size + 28;
                 continue;
             }
@@ -555,7 +662,9 @@ void Receiver::run() {
                 continue;
             if (!status && !audio &&
                 (b.size() < 32 || !(magic == "R10P" || magic == "R10F" || magic == "R19P" || magic == "R3P2" || magic == "R3F2" ||
-                                    magic == "R3LP" || magic == "R15P" || magic == "R15F")))
+                                    magic == "R3LP" || magic == "R15P" || magic == "R15F" ||
+                                    magic == "R26P" || magic == "R26F" || magic == "R27P" || magic == "R27F" ||
+                                    magic == "R28P" || magic == "R28F" || magic == "R31P" || magic == "R31F" || magic == "R32P" || magic == "R32F")))
                 continue;
             if (status) {
                 const auto fps = word(b, 4), capability = b.size() >= 76 ? word(b, 16) : 1000000u;
@@ -596,16 +705,19 @@ void Receiver::run() {
                         retired.removeFirst();
                 }
                 current = id;
+                feedbackSeeded = videoConfirmed = false;
+                lastFeedbackMs.reset();
                 ready.reset();
                 clearCapabilities();
                 lastTopUs = intervalTopGap = 0;
+                endedSession = -1;
                 lastBottomPts.reset();
                 latestStatusMs.reset();
                 peer = ip;
                 remote = 0;
                 pipeline.resetSession(id);
-                before = assembler.counts;
-                beforePanelCount = panelCount;
+                sessionBase = before = assembler.counts;
+                beforePanelCount = panelCount = {};
                 lastBytes = bytes;
                 tick = changed = now;
                 hz = cap = 0;
@@ -617,6 +729,10 @@ void Receiver::run() {
                 lastProbe = probeAfter = 0;
                 sentFps = 0;
                 qualitySum = qualityCount = {};
+                tilePackedFrames = tileRawFrames = tileSavedBytes = tileSavedPackets = 0;
+                tileGraySmoothFrames = tileGrayNativeFrames = 0;
+                midGrayLz4Frames = midGrayBlockFrames = midGrayDictionaryFrames = midGraySixFrames = midGrayBytes = 0;
+                grayJpegFrames = grayJpegBytes = grayJpegMaxBytes = 0;
                 jpegWireBytes = compactScreens = fullJpegScreens = 0;
                 rowSavedBytes = rowDeltaScreens = rowsReused = 0;
                 dictionarySavedBytes = dictionaryScreens = 0;
@@ -638,6 +754,10 @@ void Receiver::run() {
                 (assembler.rowReuse || assembler.dictionarySupported || assembler.repairLimit))
                 clearCapabilities();
             lastPacketUs = lastSeen = now;
+            if (!audio && !feedbackSeeded) {
+                remote = senderPort;
+                feedbackSeeded = sendFeedback(now);
+            }
             bytes += b.size() + 28;
             if (!status) receivedMediaBytes += b.size() + 28;
             if (status) {
@@ -702,9 +822,13 @@ void Receiver::run() {
                     device["encoder_core_bottom"] = int(word(b, 13));
                 }
                 deviceAudioQueue = {};
-                if (b.size() == 108) {
-                    device["device_audio_enabled"] = bool(word(b, 18));
-                    timeline.setAudioEnabled(bool(word(b, 18)));
+                /* Only R9ST carries audio fields. A 76/68-byte status means
+                 * the handheld streams video only, so stop pulling silence
+                 * from the speaker. */
+                const bool hasAudio = b.size() == 108 && bool(word(b, 18));
+                device["device_audio_enabled"] = hasAudio;
+                timeline.setAudioEnabled(hasAudio);
+                if (hasAudio) {
                     deviceAudioQueue = {{"device_audio_blocks_queued", qint64(word(b, 22))},
                                         {"device_audio_blocks_dropped", qint64(word(b, 23))},
                                         {"device_audio_packets_sent", qint64(word(b, 24))},
@@ -720,12 +844,21 @@ void Receiver::run() {
         auto now = clockUs();
         assembler.pollRepairs(now);
         deliver();
+        if (!videoConfirmed && feedbackSeeded && endedSession.load() < 0 && lastTopUs.load())
+            videoConfirmed = sendFeedback(now);
         // Each capability has its own four-second lease on the handheld. An
         // uninterrupted media stream can lose several consecutive status tails.
         // Renew only a negotiated feature, using fresh inbound activity and
         // the assembler's current verified key (including sequence zero).
         if (current && remote && now - lastSeen < 2000000) {
             auto due = [&](qint64 sentAt) { return lastSeen > sentAt && now - sentAt >= 1000000; };
+            if (lastTileAdvert && now - lastTileAdvert < 2000000 && due(lastTileReply))
+                replyEnabled("R25A", lastTileReply);
+            // Partial fades can lose every capability offer for seconds while media still arrives.
+            if (grayAck && due(lastGrayReply))
+                replyEnabled(grayAck, lastGrayReply);
+            if (mask == int(live_fps_flag(15)) && due(lastHalfJpegReply))
+                replyEnabled("R24A", lastHalfJpegReply);
             if (assembler.rowReuse && due(lastRowReply))
                 assembler.onReference(assembler.acknowledgedReference());
             if (assembler.repairLimit && due(lastRepairReply))
@@ -818,7 +951,10 @@ void Receiver::run() {
         if (adaptive && rateConfirmed && congestion && now - changed >= 2000000) {
             // R7+ senders support 0.4 MB/s. Reserve that range for measured, sustained loss.
             const int minimum = config.fps >= 30 && device.value("device_audio_enabled").toBool() ? 500000 : 400000;
-            int deviceFloor = deviceMax > 1000000 ? (severeIntervals == 2 ? minimum : 600000) : 700000;
+            /* A handheld that caps below 1 MB/s (Old 3DS) must still be able
+             * to step down to the 500000/400000 rungs; a 700000 floor left
+             * no candidate at or below its own cap. */
+            int deviceFloor = deviceMax > 1000000 ? (severeIntervals == 2 ? minimum : 600000) : minimum;
             // A short fade can erase many fragments while the sender is still
             // delivering nearly all 30 pairs. Reserve multi-step reductions
             // for a persisting fade or a real collapse in delivery.
@@ -869,17 +1005,15 @@ void Receiver::run() {
                 stable = cleanIntervals = 0;
             }
         }
-        if (current && remote && now - lastSeen < 2000000)
-            socket.writeDatagram(
-                message("R3FB", {*current, quint32(now / 1000), quint32(c.packets), quint32(c.complete * 2),
-                                 quint32(c.incomplete * 2), quint32(lagMs)}),
-                peer, remote);
+        if (current && remote && now - lastSeen < 2000000) sendFeedback(now);
         QJsonObject report = device;
+        report["udp_receive_buffer_bytes"] = receiveBufferBytes;
         if (now - device.value("device_status_us").toInteger() <= SenderWireRate::expiryUs) {
             for (auto it = deviceAudioQueue.begin(); it != deviceAudioQueue.end(); ++it) report[it.key()] = it.value();
             if (now - senderCountersAt <= SenderWireRate::expiryUs)
                 for (auto it = senderCounters.begin(); it != senderCounters.end(); ++it) report[it.key()] = it.value();
         }
+        report["top_only"] = topOnly.load();
         report["udp_port"] = socket.localPort();
         for (auto it = captureStats.begin(); it != captureStats.end(); ++it)
             report[it.key()] = it.value();
@@ -890,7 +1024,7 @@ void Receiver::run() {
         report["discovery_queries_sent"] = locateSent;
         report["peer_changes"] = peerChanges;
         report["session"] = qint64(current.value_or(0));
-        report["pairs"] = c.fullPairs;
+        report["pairs"] = c.fullPairs - sessionBase.fullPairs;
         report["fps_received"] = (c.fullPairs - before.fullPairs) * 1000000. / (now - tick);
         report["top_received"] = panelCount[0];
         report["bottom_received"] = panelCount[1];
@@ -899,6 +1033,21 @@ void Receiver::run() {
         report["split_supported"] = splitSupported;
         report["split_active"] = splitActive;
         report["device_sent_fps"] = sentFps;
+        report["tile_lz4_frames"] = tilePackedFrames;
+        report["tile_raw_frames"] = tileRawFrames;
+        report["tile_gray_frames"] = tileGraySmoothFrames + tileGrayNativeFrames;
+        report["tile_gray_smooth_frames"] = tileGraySmoothFrames;
+        report["tile_gray_native_frames"] = tileGrayNativeFrames;
+        report["native_gray_jpeg_frames"] = grayJpegFrames;
+        report["gray_mid_lz4_frames"] = midGrayLz4Frames;
+        report["gray_mid_block_frames"] = midGrayBlockFrames;
+        report["gray_mid_dictionary_frames"] = midGrayDictionaryFrames;
+        report["gray_mid_six_frames"] = midGraySixFrames;
+        report["gray_mid_bytes"] = midGrayBytes;
+        report["native_gray_jpeg_bytes"] = grayJpegBytes;
+        report["native_gray_jpeg_max_bytes"] = grayJpegMaxBytes;
+        report["tile_payload_saved_bytes"] = tileSavedBytes;
+        report["tile_datagrams_saved"] = tileSavedPackets;
         if (jpegWireBytes) {
             const qint64 saved = compactScreens * LIVE_JPEG_WIRE_SAVED_BYTES;
             const qint64 fullBytes = jpegWireBytes + rowSavedBytes + dictionarySavedBytes + saved;
@@ -943,11 +1092,17 @@ void Receiver::run() {
             if (qualityCount[i])
                 report[i == 0 ? "jpeg_top_q" : "jpeg_bottom_q"] = double(qualitySum[i]) / qualityCount[i];
         qualitySum = qualityCount = {};
-        report["incomplete"] = c.incomplete;
-        report["missing"] = c.missing;
-        report["repaired"] = c.repaired;
-        report["invalid"] = c.invalid;
-        report["late"] = c.late;
+        if (c.topDataDatagrams != sessionBase.topDataDatagrams || c.topParityDatagrams != sessionBase.topParityDatagrams) {
+            report["top_data_datagrams"] = c.topDataDatagrams - sessionBase.topDataDatagrams;
+            report["top_parity_datagrams"] = c.topParityDatagrams - sessionBase.topParityDatagrams;
+            report["top_assemblies_started"] = c.topAssemblies - sessionBase.topAssemblies;
+            report["top_obsolete_complete"] = c.topObsoleteComplete - sessionBase.topObsoleteComplete;
+        }
+        report["incomplete"] = c.incomplete - sessionBase.incomplete;
+        report["missing"] = c.missing - sessionBase.missing;
+        report["repaired"] = c.repaired - sessionBase.repaired;
+        report["invalid"] = c.invalid - sessionBase.invalid;
+        report["late"] = c.late - sessionBase.late;
         report["bytes_per_s"] = goodput;
         senderWireRate.report(report, now);
         report["arrival_lag_ms"] = lagMs;

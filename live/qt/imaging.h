@@ -15,7 +15,12 @@ inline bool isNativeDetail(const QString &mode) { return mode == "fbcnn-detail" 
 void configureOpenCV();
 QString resolveRifePrecision(QString precision);
 QImage decode(const QByteArray &wire, int width);
-QImage compose(const Images &screens, int scale);
+/*
+ * Stack both 400x240/320x240 panels into the 400x480 canvas the player draws.
+ * singleTop is the Old 3DS layout: one 400x240 top panel and no lower screen,
+ * so the canvas keeps the source aspect instead of padding a black half.
+ */
+QImage compose(const Images &screens, int scale, bool singleTop = false);
 class Imaging {
     struct Impl;
     std::unique_ptr<Impl> impl;

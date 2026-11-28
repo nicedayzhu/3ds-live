@@ -79,6 +79,7 @@ void Pipeline::resetSession(quint32 session) {
     clearSessionLocked(session);
     timeline.reset(session);
 }
+void Pipeline::setTopOnly(bool single) { topOnly = single; }
 void Pipeline::submit(Pair pair, SourceFrame source) {
     std::lock_guard lock(mutex);
     if (source.session != latestSource.session) clearSessionLocked(source.session);
@@ -172,7 +173,7 @@ void Pipeline::decodeLoop() {
         if (!needOriginal)
             original = {};
         else if (changed || original.width() != 400 * outputScale)
-            original = compose(images, outputScale);
+            original = compose(images, outputScale, topOnly.load());
         lock.lock();
         if (sessionEpoch != packet.sessionEpoch) continue;
         timeline.put(packet.source, original, {}, false, packet.pair.fps);
@@ -290,7 +291,7 @@ void Pipeline::enhanceLoop() {
             previousQuality = current.jpegQuality;
             if (current.mode != "off" && (topChanged || bottomChanged)) {
                 auto begin = clockUs();
-                restored = compose(output, current.scale);
+                restored = compose(output, current.scale, topOnly.load());
                 composeTotalUs += clockUs() - begin;
             }
             const Images &motionInput = hdRife ? nativeRestored :
@@ -461,7 +462,7 @@ void Pipeline::motionLoop() {
                     halfway[i] = halfway[i].cacheKey() == job.before[i].cacheKey()
                         ? job.previousHd[i] : imaging->restore(halfway[i], "sr");
             }
-            auto canvas = compose(halfway, job.scale);
+            auto canvas = compose(halfway, job.scale, topOnly.load());
             const auto elapsed = clockUs() - begin;
             estimate = (3 * estimate + std::min<qint64>(elapsed, 60000)) / 4;
             lock.lock();

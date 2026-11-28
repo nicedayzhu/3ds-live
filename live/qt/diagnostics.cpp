@@ -126,10 +126,15 @@ QJsonObject TraceEvent::json() const {
             fields[i ? "bottom_pts_us" : "top_pts_us"] = p->pts;
         }
     }
+    if (wireCodec) {
+        fields["wire_codec"] = QLatin1String(wireCodec);
+        fields["wire_bytes"] = wireBytes;
+    }
     if (updatedPanels || generatedPanels) {
         fields["updated_panels"] = updatedPanels;
         fields["generated_panels"] = generatedPanels;
     }
+    if (!fragmentLoss.isEmpty()) fields["fragment_loss"] = fragmentLoss;
     if (generatedBottom) {
         fields["bottom_generated_pts_us"] = generatedBottom->pts;
         fields["bottom_reference_sequence"] = qint64(generatedBottom->sequence);

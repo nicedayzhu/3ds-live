@@ -68,6 +68,8 @@ struct Options {
     int port = 8001, scale = 1, fps = 30, rate = 800000, jpegQuality = 0, delay = 100;
     std::optional<int> packetPacing;
     bool adaptiveRate = true, mute = false, debug = false;
+    /* Set from the receiver when the handheld streams only the top screen. */
+    bool topOnly = false;
 };
 struct PanelCadence {
     qint64 count = 0, previousCount = 0, last = 0, longest = 0, longGaps = 0;
@@ -287,6 +289,18 @@ int runClient(QApplication &app, quint16 handheldDiscoveryPort) {
         return (o.ip.isEmpty() ? QString("正在发现同一局域网内的 3DS") : QString("等待掌机 %1").arg(o.ip))
                + QString(" · UDP %1\n在掌机上按 R + SELECT").arg(o.port);
     };
+    struct ConnectionText { const char *state; QString status, notice; };
+    auto connectionText = [&](StreamState state) -> ConnectionText {
+        switch (state) {
+        case StreamState::Waiting: return {"waiting", "等待连接", waitingNotice()};
+        case StreamState::Connecting: return {"connecting", "等待首帧", "掌机已连接 · 正在等待首帧"};
+        case StreamState::Stopped: return {"stopped", "推流已停止", "掌机已停止推流\n按 R + SELECT 可重新开始"};
+        case StreamState::Interrupted: return {"interrupted", "等待恢复", "视频已中断 · 保留最后一帧\n收到新上屏后自动恢复"};
+        case StreamState::Live: return {"live", "正在接收", {}};
+        }
+        return {};
+    };
+    StreamState displayedState = StreamState::Waiting;
     void *view = createView({{"title", "3DS Live"},
                              {"notice", waitingNotice()},
                              {"ip", o.ip},
@@ -322,15 +336,18 @@ int runClient(QApplication &app, quint16 handheldDiscoveryPort) {
     options(mask, max);
     updateView(view, {{"muted", o.mute}});
     std::unique_ptr<Recording> recording, publish;
-    auto recordingFps = [&] { return o.motion != "off" ? 60 : o.fps; };
+    /* The negotiated frame rate is what the handheld actually encodes; the
+     * requested one is only a preference (an Old 3DS reports 30). */
+    int negotiatedFps = o.fps;
+    auto recordingFps = [&] { return o.motion != "off" ? 60 : negotiatedFps; };
     auto begin = [&](QString path, bool allowReplace) {
         recording = std::make_unique<Recording>(timeline, QFileInfo(path).absoluteFilePath(), o.scale,
-                                                recordingFps(), allowReplace);
+                                                recordingFps(), allowReplace, o.topOnly);
     };
     if (!o.record.isEmpty())
         begin(o.record, false);
     if (!o.rtsp.isEmpty())
-        publish = std::make_unique<Recording>(timeline, o.rtsp, o.scale, recordingFps());
+        publish = std::make_unique<Recording>(timeline, o.rtsp, o.scale, recordingFps(), false, o.topOnly);
     app.setQuitOnLastWindowClosed(false);
     QTimer timer;
     timer.setTimerType(Qt::PreciseTimer);
@@ -678,6 +695,14 @@ int runClient(QApplication &app, quint16 handheldDiscoveryPort) {
                     o.rtsp.clear();
             }
         }
+        const StreamState streamState = receiver->streamState(now);
+        if (streamState != displayedState) {
+            const auto text = connectionText(streamState);
+            updateView(view, {{"status", text.status}, {"detail", text.status}, {"notice", text.notice}});
+            if (tracePaints)
+                timeline.diagnostics.add({"ui_connection", {}, clockUs(), 0, 0, 0, QLatin1String(text.state)});
+            displayedState = streamState;
+        }
         if (now - lastStats < 1000000)
             return;
         double interval = lastStats ? (now - lastStats) / 1e6 : 1.;
@@ -793,12 +818,20 @@ int runClient(QApplication &app, quint16 handheldDiscoveryPort) {
             max = newMax;
             options(mask, max);
         }
+        if (const auto fps = report["effective_fps"].toInt(); fps > 0) negotiatedFps = fps;
+        /* The Old 3DS sends one native top panel; the window then shows a
+         * 400x240 canvas instead of reserving a blank lower half. */
+        const bool topOnly = report["top_only"].toBool(false);
+        if (topOnly != o.topOnly) {
+            o.topOnly = topOnly;
+            updateView(view, {{"topOnly", topOnly}});
+        }
         const QString sourceRate = QString::number(report["fps_source_presented"].toDouble(), 'f', 1);
         const QString displayedTop = QString::number(report["fps_presented"].toDouble(), 'f', 1);
         QString cadence = o.motion == "off" ? QString("源 %1 FPS").arg(sourceRate)
                                             : QString("显示 %1 · 源 %2 FPS").arg(displayedTop, sourceRate);
         const double topReceived = report.value("fps_top_received").toDouble(report["fps_received"].toDouble());
-        QString status = topReceived > 0 ? cadence : QString("等待 3DS");
+        QString status = topReceived > 0 ? cadence : connectionText(streamState).status;
         for (auto error : {report["socket_error"].toString(), report["model_error"].toString(),
                            report["motion_error"].toString(), recordError})
             if (!error.isEmpty()) {
@@ -807,7 +840,7 @@ int runClient(QApplication &app, quint16 handheldDiscoveryPort) {
             }
         const qint64 lastTop = report.value("last_top_us").toInteger(report["last_pair_us"].toInteger());
         bool hasFrame = lastTop > 0;
-        bool frozen = hasFrame && now - lastTop > 1200000;
+        bool frozen = streamState == StreamState::Interrupted || streamState == StreamState::Stopped;
         const auto session = report["session"].toInteger();
         if (session != loadSession) {
             pictureLoad = motionLoad = {};
@@ -849,12 +882,10 @@ int runClient(QApplication &app, quint16 handheldDiscoveryPort) {
                          .arg(o.port)
                          .arg(report["socket_error"].toString());
             status = "端口不可用";
-        } else if (!hasFrame) {
-            notice = waitingNotice();
-            status = "等待连接";
-        } else if (frozen) {
-            notice = "视频已中断 · 保留最后一帧\n收到新上屏后自动恢复";
-            status = "等待恢复";
+        } else if (streamState != StreamState::Live) {
+            const auto text = connectionText(streamState);
+            status = text.status;
+            notice = text.notice;
         }
         if (o.mode != "off") {
             if (usesFbcnn(o.mode)) {
@@ -887,10 +918,7 @@ int runClient(QApplication &app, quint16 handheldDiscoveryPort) {
             status = "补帧失败 · " + report["motion_error"].toString();
         else if (now < toastUntil)
             status = toast;
-        report["connection"] = !report["socket_error"].toString().isEmpty() ? "bind_error"
-                               : !hasFrame                                  ? "waiting"
-                               : frozen                                     ? "interrupted"
-                                                                            : "live";
+        report["connection"] = !report["socket_error"].toString().isEmpty() ? "bind_error" : connectionText(streamState).state;
         report["frame_health"] = diagnoseFrameDrops(report, samples);
         latest = report;
         samples.append(report);

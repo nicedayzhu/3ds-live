@@ -19,9 +19,13 @@ struct Pair {
     std::array<int, 2> deltaBytes{}; // R17D payload length before restoring this screen.
     std::array<int, 2> reusedRows{};
     int dictionaryWireBytes = 0; // R20D replaces a lower R17D on the wire.
+    bool nativeGrayJpeg = false; // R28 carries an independent native grayscale JPEG.
+    const char *midGrayCodec = nullptr; // The original grayscale wire tag, before unpacking.
+    int midGrayBytes = 0;
 };
 struct Counts {
     qint64 packets = 0, complete = 0, fullPairs = 0, incomplete = 0, missing = 0, repaired = 0, late = 0, invalid = 0;
+    qint64 topDataDatagrams = 0, topParityDatagrams = 0, topAssemblies = 0, topObsoleteComplete = 0;
 };
 quint32 word(QByteArrayView bytes, int index);
 QByteArray message(QByteArray magic, std::initializer_list<quint32> words);
@@ -66,6 +70,7 @@ class RecoveryCadence {
 };
 
 class Assembler {
+    enum class GrayFormat { None, SmoothTile, NativeTile, NativeJpeg, Mid, Fast };
     struct Fragments {
         int total = 0, count = 0;
         QVector<QByteArray> data;
@@ -89,6 +94,7 @@ class Assembler {
         qint64 lastProgress = 0, repairUntil = 0, holdUntil = 0;
         QByteArray requestedFragments;
         bool deferred = false, usedRepair = false, repairedTopData = false;
+        GrayFormat gray = GrayFormat::None;
     };
     struct Reference {
         quint32 session, seq, pts;
@@ -118,7 +124,8 @@ class Assembler {
 
   public:
     explicit Assembler(int delayUs = 100000) : playoutDelayUs(delayUs) {}
-    std::function<void(quint32, quint32, qint64, int)> onIncomplete;
+    std::function<void(quint32, quint32, qint64, int, const QJsonObject &)> onIncomplete;
+    std::function<void(const char *, quint32, quint32, quint32, qint64)> onTopDiscard;
     // A nonempty screen is an independently complete JPEG. Both may become ready on the same packet.
     std::function<void(Pair)> onPanels;
     std::function<void(const Pair &)> onComplete;

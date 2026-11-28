@@ -2,12 +2,19 @@
 #include "receiver.h"
 #include "transport.h"
 #include "test_jpeg_rows.h"
+extern "C" {
+#include "live_codec.h"
+#include "live_gray.h"
+}
+#include "live_tile_wire.h"
+#include "live_gray_fast.h"
+#include "live_pair.h"
 #include <QtWidgets>
 #include <QtNetwork>
 #include <QtTest>
 
-static QByteArray jpeg(int width, QColor color) {
-    QImage image(width, 240, QImage::Format_RGB888);
+static QByteArray jpeg(int width, QColor color, int height = 240) {
+    QImage image(width, height, QImage::Format_RGB888);
     image.fill(color);
     QByteArray result;
     QBuffer buffer(&result);
@@ -338,6 +345,272 @@ static int checkReceiverHandover(int argc, char **argv) {
            receiver.stats()["config_confirmed"].toBool() ? 0 : 27;
 }
 
+static int checkTopTiles(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    const QHostAddress local(QHostAddress::LocalHost);
+    QUdpSocket handheld, other;
+    if (!handheld.bind(local, 0) || !other.bind(local, 0)) return 1;
+    live::Timeline timeline(30);
+    live::Pipeline pipeline(timeline, {}, 1, "off", "off");
+    live::Receiver receiver(timeline, pipeline, local, 0, 30, 500000, 0, 0, false);
+    if (!QTest::qWaitFor([&] { return receiver.stats()["udp_port"].toInt() > 0; }, 1500)) return 2;
+    const auto port = quint16(receiver.stats()["udp_port"].toInt());
+    auto send = [&](const QByteArray &b) { handheld.writeDatagram(b, local, port); };
+    send(live::message("R7ST", {42,10,500000,500000,30,0,0,0,0,0,0,0,1,1,100,100,500000,1u<<30}));
+    auto haveAck = [&](QUdpSocket &socket, const QByteArray &ack) {
+        while (socket.hasPendingDatagrams())
+            if (socket.receiveDatagram().data() == ack) return true;
+        return false;
+    };
+    for (const auto &tag : {"R25", "R26", "R27", "R28", "R31", "R32"}) {
+        const auto offerTag = QByteArray(tag) + 'S';
+        const auto ackTag = QByteArray(tag) + 'A';
+        const auto offer = live::message(offerTag.constData(), {42,1});
+        const auto ack = live::message(ackTag.constData(), {42,1});
+        other.writeDatagram(offer, local, port);
+        send(live::message(offerTag.constData(), {43,1}));
+        send(live::message(offerTag.constData(), {42,2}));
+        send(offer.chopped(1));
+        QTest::qWait(25);
+        if (haveAck(handheld, ack) || haveAck(other, ack)) return 28;
+        send(offer);
+        if (!QTest::qWaitFor([&] { return haveAck(handheld, ack); }, 500)) return 29;
+    }
+    std::array<quint16, 200 * 120> pixels{};
+    QByteArray raw(LIVE_TOP_TILE_BYTES, Qt::Uninitialized);
+    QByteArray packed(LIVE_TOP_TILE_BYTES, Qt::Uninitialized);
+    LZ4_stream_t work;
+    if (!live_encode_top_tiles(pixels.data(), reinterpret_cast<uchar *>(raw.data()), raw.size())) return 4;
+    const auto n = live_tile_pack(&work, reinterpret_cast<const uchar *>(raw.data()), raw.size(),
+                                  reinterpret_cast<uchar *>(packed.data()), packed.size());
+    if (!n || n > live::Chunk) return 5;
+    packed.resize(n);
+    for (int off = 0; off < raw.size(); off += live::Chunk)
+        send(live::message("R15P", {42,1,33333,quint32(raw.size()),0,quint32(off / live::Chunk),30,0}) +
+             raw.mid(off, live::Chunk));
+    // Lose the only data packet and recover the entire top from its one parity stripe.
+    send(live::message("R15F", {42,2,66666,quint32(n),0,0,30,0}) + packed.leftJustified(live::Chunk, 0));
+    QByteArray gray(LIVE_GRAY_TOP_BYTES, 0);
+    gray.replace(0, 4, "LTG1");
+    for (int off = 0; off < gray.size(); off += live::Chunk)
+        send(live::message("R26P", {42,3,99999,LIVE_GRAY_TOP_BYTES,0,quint32(off / live::Chunk),30,0}) +
+             gray.mid(off, live::Chunk));
+    if (!QTest::qWaitFor([&] {
+        const auto s = receiver.stats();
+        return s["tile_lz4_frames"].toInt() == 1 && s["tile_raw_frames"].toInt() == 1 &&
+               s["tile_datagrams_saved"].toInt() == 9 &&
+               s["tile_payload_saved_bytes"].toInteger() == qint64(raw.size() - n) &&
+               s["tile_gray_frames"].toInt() == 1 && s["tile_gray_smooth_frames"].toInt() == 1 &&
+               s["top_received"].toInt() == 3 &&
+               s["bottom_received"].toInt() == 0;
+    }, 2000)) { qWarning() << receiver.stats(); return 6; }
+
+    quint32 elapsed = 0;
+    auto nativeStatus = [&] {
+        send(live::message("R7ST", {43,++elapsed,500000,500000,20,1,0,1,0,0,0,0,1,1,100,100,500000,1u<<20}));
+    };
+    nativeStatus();
+    send(live::message("R27S", {43,1}));
+    const auto nativeAck = live::message("R27A", {43,1});
+    if (!QTest::qWaitFor([&] { return haveAck(handheld, nativeAck); }, 1000)) return 30;
+    QByteArray native(LIVE_GRAY_NATIVE_BYTES, 0);
+    native.replace(0, 4, "LTG2");
+    for (int off = 0; off < native.size(); off += live::Chunk)
+        send(live::message("R27P", {43,1,50000,LIVE_GRAY_NATIVE_BYTES,0,quint32(off / live::Chunk),20,0}) +
+             native.mid(off, live::Chunk));
+    if (!QTest::qWaitFor([&] {
+        const auto s = receiver.stats();
+        return s["tile_gray_native_frames"].toInt() == 1 && s["tile_gray_smooth_frames"].toInt() == 0 &&
+               s["top_received"].toInt() == 1 && s["capture_fps"].toInt() == 20;
+    }, 2000)) return 31;
+    // Renew a negotiated mode even if the ACK/offer tail vanishes during a fade.
+    // Keep status traffic flowing for longer than the old two-second offer window.
+    QElapsedTimer age;
+    age.start();
+    while (age.elapsed() < 2500) {
+        nativeStatus();
+        QTest::qWait(200);
+        haveAck(handheld, nativeAck);
+    }
+    if (!QTest::qWaitFor([&] { nativeStatus(); return haveAck(handheld, nativeAck); }, 1400)) return 32;
+    send(live::message("R7ST", {44,10,500000,500000,30,0,0,0,0,0,0,0,1,1,100,100,500000,1u<<30}));
+    send(live::message("R28S", {44,1}));
+    if (!QTest::qWaitFor([&] { return haveAck(handheld, live::message("R28A",{44,1})); }, 1000)) return 33;
+    QImage stripes(400, 240, QImage::Format_Grayscale8);
+    for (int y = 0; y < stripes.height(); ++y) {
+        auto *line = stripes.scanLine(y);
+        for (int x = 0; x < stripes.width(); ++x) line[x] = uchar(((x / 16 + y / 8) & 1) * 255);
+    }
+    QByteArray payload;
+    QBuffer output(&payload);
+    if (!output.open(QIODevice::WriteOnly) || !stripes.save(&output, "JPEG", 55)) return 34;
+    const int count = (payload.size() + live::Chunk - 1) / live::Chunk;
+    if (count < 2) return 35;
+    auto grayPacket = [&](const char *tag, int seq, int index, const QByteArray &data) {
+        send(live::message(tag, {44, quint32(seq), quint32(seq * 33333), quint32(payload.size()),
+                                 0, quint32(index), 30, 0}) + data);
+    };
+    for (int i = 2; i < count; ++i) grayPacket("R28P", 1, i, payload.mid(i * live::Chunk, live::Chunk));
+    for (int i = 0; i < 2; ++i) {
+        uint8_t scratch[LIVE_CHUNK];
+        const auto *part = live_top_parity(reinterpret_cast<const uint8_t *>(payload.constData()),
+                                           payload.size(), i, 2, scratch);
+        grayPacket("R28F", 1, i, QByteArray(reinterpret_cast<const char *>(part), live::Chunk));
+    }
+    if (!QTest::qWaitFor([&] {
+        const auto s = receiver.stats();
+        return s["native_gray_jpeg_frames"].toInt() == 1 && s["native_gray_jpeg_bytes"].toInteger() == payload.size() &&
+               s["native_gray_jpeg_max_bytes"].toInteger() == payload.size() && s["tile_gray_frames"].toInt() == 0 &&
+               s["top_received"].toInt() == 1 && s["capture_fps"].toInt() == 30 &&
+               /* One native top panel: the player must not reserve a blank
+                * lower half on the canvas. */
+               s["top_only"].toBool() == true;
+    }, 2000)) return 36;
+    if (!QTest::qWaitFor([&] {
+        const auto frame = timeline.present();
+        return !frame.image.isNull() && frame.image.size() == QSize(400, 240);
+    }, 2000)) return 40;
+    /* The first stripe is black; JPEG rounds it, so allow for loss. */
+    if (qGray(timeline.present().image.pixel(0, 0)) > 64) return 41;
+    // Neither a reduced-resolution nor a color JPEG can masquerade as native R28.
+    payload = jpeg(200, Qt::white, 120);
+    for (int off = 0; off < payload.size(); off += live::Chunk)
+        grayPacket("R28P", 2, off / live::Chunk, payload.mid(off, live::Chunk));
+    payload = jpeg(400, Qt::red);
+    for (int off = 0; off < payload.size(); off += live::Chunk)
+        grayPacket("R28P", 3, off / live::Chunk, payload.mid(off, live::Chunk));
+    if (!QTest::qWaitFor([&] {
+        const auto s = receiver.stats();
+        return s["invalid"].toInt() >= 2 && s["top_received"].toInt() == 1;
+    }, 2000)) return 37;
+    send(live::message("R31S", {44,1}));
+    const auto midAck = live::message("R31A", {44,1});
+    if (!QTest::qWaitFor([&] { return haveAck(handheld, midAck); }, 1000)) return 38;
+    send(live::message("R28S", {44,1}));
+    if (!QTest::qWaitFor([&] { return haveAck(handheld, midAck); }, 1000)) return 39;
+    QByteArray samples(LIVE_GRAY_MID_RAW_BYTES, char(0xa4));
+    payload.resize(LIVE_GRAY_MID_MAX_BYTES);
+    const auto midBytes = live_gray_mid_pack(&work, reinterpret_cast<const uint8_t *>(samples.constData()),
+                                              reinterpret_cast<uint8_t *>(payload.data()), payload.size());
+    if (!payload.startsWith("LG4Z") || !midBytes || midBytes > live::Chunk) return 40;
+    payload.resize(qsizetype(midBytes));
+    grayPacket("R31F", 4, 0, payload.leftJustified(live::Chunk, 0));
+    payload.fill(char(0), LIVE_GRAY_MID_BLOCK_BYTES);
+    payload.replace(0, 4, "LG4B");
+    // Mix data and parity. A shard from the native JPEG protocol must not fill the hole.
+    const int last = (payload.size() - 1) / live::Chunk;
+    for (int i = 1; i <= last; ++i) grayPacket("R31P", 5, i, payload.mid(i * live::Chunk, live::Chunk));
+    grayPacket("R28P", 5, 0, payload.left(live::Chunk));
+    const auto invalidBefore = receiver.stats()["invalid"].toInt();
+    uint8_t repair[LIVE_CHUNK];
+    const auto *stripe = live_top_parity(reinterpret_cast<const uint8_t *>(payload.constData()),
+                                         payload.size(), 0, 2, repair);
+    grayPacket("R31F", 5, 0, QByteArray(reinterpret_cast<const char *>(stripe), live::Chunk));
+    payload = QByteArray("LG4Z") + QByteArray(16, char(0xff));
+    grayPacket("R31P", 6, 0, payload);
+    if (!QTest::qWaitFor([&] {
+        const auto s = receiver.stats();
+        return s["gray_mid_lz4_frames"].toInt() == 1 && s["gray_mid_block_frames"].toInt() == 1 &&
+               s["gray_mid_bytes"].toInteger() == qint64(midBytes + LIVE_GRAY_MID_BLOCK_BYTES) &&
+               s["top_received"].toInt() == 3 && s["invalid"].toInt() > invalidBefore;
+    }, 2000)) { qWarning() << receiver.stats(); return 41; }
+    send(live::message("R32S", {44,1}));
+    const auto fastAck = live::message("R32A", {44,1});
+    if (!QTest::qWaitFor([&] { return haveAck(handheld, fastAck); }, 1000)) return 42;
+    send(live::message("R31S", {44,1}));
+    if (!QTest::qWaitFor([&] { return haveAck(handheld, fastAck); }, 1000)) return 43;
+    auto sendFast = [&](const char *tag, int seq) {
+        for (int off = 0; off < payload.size(); off += live::Chunk)
+            grayPacket(tag, seq, off / live::Chunk, payload.mid(off, live::Chunk));
+    };
+    uint32_t fastWork[256];
+    payload.resize(LIVE_GRAY_MID_MAX_BYTES);
+    const auto dictBytes = live_gray_fast_pack(fastWork, reinterpret_cast<const uint8_t *>(samples.constData()),
+                                               reinterpret_cast<uint8_t *>(payload.data()), payload.size(), nullptr);
+    if (!dictBytes || !payload.startsWith("LG4D")) return 44;
+    payload.resize(qsizetype(dictBytes));
+    sendFast("R32P", 7);
+    sendFast("R31P", 8);  // R31 must reject the new wire format.
+    payload = QByteArray("LG6Q") + QByteArray(LIVE_GRAY_FAST_Q_BYTES - 4, char(215));
+    sendFast("R32P", 9);
+    payload[4] = char(216);  // Three base-six digits only permit values [0,215].
+    sendFast("R32P", 10);
+    if (!QTest::qWaitFor([&] {
+        const auto s = receiver.stats();
+        return s["gray_mid_dictionary_frames"].toInt() == 1 && s["gray_mid_six_frames"].toInt() == 1 &&
+               s["gray_mid_bytes"].toInteger() == qint64(midBytes + LIVE_GRAY_MID_BLOCK_BYTES + dictBytes + LIVE_GRAY_FAST_Q_BYTES) &&
+               s["top_received"].toInt() == 5 && s["invalid"].toInt() >= invalidBefore + 3;
+    }, 2000)) { qWarning() << receiver.stats(); return 45; }
+    return 0;
+}
+
+static int checkStreamStop(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    const QHostAddress local(QHostAddress::LocalHost);
+    QUdpSocket first, next;
+    if (!first.bind(local, 0) || !next.bind(local, 0)) return 1;
+    live::Timeline timeline(30);
+    live::Pipeline pipeline(timeline, {}, 1, "off", "off");
+    live::Receiver rx(timeline, pipeline, local, 0, 30, 500000, 0);
+    if (!QTest::qWaitFor([&] { return rx.stats()["udp_port"].toInt() > 0; }, 1200)) return 2;
+    const auto port = quint16(rx.stats()["udp_port"].toInt());
+    auto state = [&] { return rx.streamState(live::clockUs()); };
+    auto wait = [&](live::StreamState target, int timeout = 350) {
+        return QTest::qWaitFor([&] { return state() == target; }, timeout);
+    };
+    auto status = [&](QUdpSocket &sender, quint32 sid) {
+        sender.writeDatagram(live::message("R7ST", {sid,10,500000,500000,30,0,0,0,0,0,0,0,1,1,100,100,500000,1u<<30}), local, port);
+    };
+    auto top = [&](QUdpSocket &sender, quint32 sid, quint32 seq) {
+        QByteArray data(LIVE_GRAY_TOP_BYTES, char(0));
+        data.replace(0, 4, "LTG1");
+        for (int off = 0; off < data.size(); off += live::Chunk) {
+            auto h = live::message("R26P", {sid,seq,seq*33333,quint32(data.size()),0,quint32(off/live::Chunk),30,0});
+            sender.writeDatagram(h + data.mid(off, live::Chunk), local, port);
+        }
+    };
+    auto feedback = [&](quint32 expected, quint32 &when) {
+        return QTest::qWaitFor([&] {
+            while (first.hasPendingDatagrams()) {
+                const auto b = first.receiveDatagram().data();
+                if (b.size() == 28 && b.startsWith("R3FB") && live::word(b, 3) == expected) {
+                    when = live::word(b, 1);
+                    return true;
+                }
+            }
+            return false;
+        }, 350);
+    };
+    status(first, 51);
+    quint32 initialMs = 0, firstFrameMs = 0;
+    if (!wait(live::StreamState::Connecting) || !feedback(0, initialMs)) return 3;
+    top(first, 51, 1);
+    if (!wait(live::StreamState::Live) || !feedback(2, firstFrameMs) || qint32(firstFrameMs - initialMs) <= 0) return 4;
+    const qint64 arrived = rx.stats()["last_top_us"].toInteger();
+    if (rx.streamState(arrived + 1200000) != live::StreamState::Live ||
+        rx.streamState(arrived + 1200001) != live::StreamState::Interrupted) return 5;
+    const auto end = live::message("R33E", {51,1});
+    next.writeDatagram(end, local, port);
+    for (auto bad : {live::message("R33E", {50,1}), live::message("R33E", {51,2}), end.chopped(1), end + "x"})
+        first.writeDatagram(bad, local, port);
+    QTest::qWait(35);
+    if (state() != live::StreamState::Live) return 6;
+    first.writeDatagram(end, local, port);
+    if (!wait(live::StreamState::Stopped)) return 7;
+    top(first, 51, 2);
+    status(first, 51);
+    first.writeDatagram(end, local, port);
+    QTest::qWait(35);
+    if (state() != live::StreamState::Stopped || rx.stats()["last_top_us"].toInteger() != arrived) return 8;
+    // A valid new sender port can immediately claim a new session after an explicit end.
+    status(next, 52);
+    if (!wait(live::StreamState::Connecting)) return 9;
+    top(next, 52, 1);
+    first.writeDatagram(end, local, port);
+    if (!wait(live::StreamState::Live)) return 10;
+    return 0;
+}
+
 static int checkLegacyFps(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     const QHostAddress local(QHostAddress::LocalHost);
@@ -350,19 +623,29 @@ static int checkLegacyFps(int argc, char **argv) {
     const auto port = quint16(receiver.stats()["udp_port"].toInt());
     constexpr quint32 legacy = (1u<<15)|(1u<<20)|(1u<<24)|(1u<<30);
     quint32 session = 229, ms = 0, hz = 30, mask = legacy;
+    bool oldModel = false, halfJpeg = false;
+    quint32 commandRate = 0;
     QSet<quint32> commands;
     auto status = [&] {
         ms += 50;
-        handheld.writeDatagram(live::message("R9ST", {session,ms,800000,800000,hz,0,0,0,0,0,0,0,
-            2,3,100,100,2000000,mask,1,32728498u,2,160,0,0,0,0}), local, port);
+        if (oldModel) {
+            handheld.writeDatagram(live::message("R7ST", {session,ms,400000,400000,hz,0,0,0,0,0,0,0,
+                1,1,100,100,500000,mask}), local, port);
+        } else {
+            handheld.writeDatagram(live::message("R9ST", {session,ms,800000,800000,hz,0,0,0,0,0,0,0,
+                2,3,100,100,2000000,mask,1,32728498u,2,160,0,0,0,0}), local, port);
+        }
         handheld.writeDatagram(live::message("R16S", {session,1,80,ms}), local, port);
     };
     auto read = [&] {
         while (handheld.hasPendingDatagrams()) {
             const auto b = handheld.receiveDatagram().data();
+            if (b == live::message("R24A",{session,1})) halfJpeg = true;
             if ((b.startsWith("R16C") || b.startsWith("R10C") || b.startsWith("R6CF")) &&
-                b.size() >= 20 && live::word(b,0) == session)
+                b.size() >= 20 && live::word(b,0) == session) {
                 commands.insert(live::word(b,2));
+                commandRate = live::word(b,3);
+            }
         }
     };
     auto configured = [&](int requested, int effective) {
@@ -375,7 +658,8 @@ static int checkLegacyFps(int argc, char **argv) {
         }, 2600);
     };
     auto frame = [&](quint32 seq) {
-        const live::Screens imgs{row_fixture::compact(400, int(seq)), row_fixture::compact(320)};
+        const live::Screens imgs = oldModel ? live::Screens{jpeg(200,Qt::blue,120),jpeg(160,Qt::yellow,120)}
+                                            : live::Screens{row_fixture::compact(400,int(seq)),row_fixture::compact(320)};
         const auto pixels = live::compose({live::decode(imgs[0],400),live::decode(imgs[1],320)},1);
         const auto both = imgs[0]+imgs[1];
         for (int off=0; off<both.size(); off+=live::Chunk)
@@ -399,7 +683,17 @@ static int checkLegacyFps(int argc, char **argv) {
         if (!frame(oldFps==35 ? 1 : 2)) return 5;
     }
     receiver.configure(24,2000000,80,false);
-    return configured(24,24) && !commands.contains(35) && !commands.contains(40) ? 0 : 6;
+    if (!configured(24,24) || commands.contains(35) || commands.contains(40)) return 6;
+    // A video-only Old 3DS joins with high settings saved on the PC.
+    if (halfJpeg) return 8;
+    oldModel = true;
+    ++session;
+    ms = 0;
+    hz = 15;
+    mask = 1u << hz;
+    commands.clear();
+    receiver.configure(30,2000000,80,false);
+    return configured(30,15) && commandRate == 500000 && QTest::qWaitFor([&]{ status(); read(); return halfJpeg; },1600) && frame(3) ? 0 : 7;
 }
 
 static int checkQuality70(int argc, char **argv) {
@@ -1201,6 +1495,10 @@ int main(int testArgc, char **testArgv) {
         return checkReceiverRates(testArgc, testArgv);
     if (testArgc == 2 && QByteArray(testArgv[1]) == "--receiver-presets")
         return checkPresetUpdates(testArgc, testArgv);
+    if (testArgc == 2 && QByteArray(testArgv[1]) == "--receiver-top-tiles")
+        return checkTopTiles(testArgc, testArgv);
+    if (testArgc == 2 && QByteArray(testArgv[1]) == "--receiver-stop")
+        return checkStreamStop(testArgc, testArgv);
     if (testArgc == 2 && QByteArray(testArgv[1]) == "--receiver-legacy-fps")
         return checkLegacyFps(testArgc, testArgv);
     if (testArgc == 2 && QByteArray(testArgv[1]) == "--receiver-quality70")

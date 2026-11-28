@@ -163,8 +163,9 @@ class Muxer {
         }
     }
 };
-Recording::Recording(Timeline &t, QString p, int s, int hz, bool replace)
-    : timeline(t), path(std::move(p)), scale(s), fps(hz), allowReplace(replace) {
+Recording::Recording(Timeline &t, QString p, int s, int hz, bool replace, bool singlePanel)
+    : timeline(t), path(std::move(p)), scale(s), fps(hz), allowReplace(replace),
+      canvas(400 * s, (singlePanel ? 240 : 480) * s) {
     worker = std::thread(&Recording::run, this);
 }
 Recording::~Recording() {
@@ -196,14 +197,14 @@ void Recording::run() {
             staging = tmp.fileName();
         }
         Muxer out;
-        out.open(rtsp ? path : staging, rtsp, 400 * scale, 480 * scale, fps);
+        out.open(rtsp ? path : staging, rtsp, canvas.width(), canvas.height(), fps);
         {
             std::lock_guard lock(mutex);
             state = "recording";
         }
         qint64 origin = clockUs(), v = 0, a = 0;
         startTime = origin;
-        QImage black(400 * scale, 480 * scale, QImage::Format_RGB888);
+        QImage black(canvas, QImage::Format_RGB888);
         black.fill(Qt::black);
         while (true) {
             const auto end = stopTime.load();

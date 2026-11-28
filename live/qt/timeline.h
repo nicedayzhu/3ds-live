@@ -70,7 +70,7 @@ class Timeline : public QObject {
     explicit Timeline(int delayMs) : delay(delayMs * 1000) {}
     void reset(quint32 id);
     SourceFrame arrival(quint32 id, quint32 seq, quint32 pts, qint64 wall, int panelMask = 3,
-                        std::optional<quint32> bottomPts = {});
+                        std::optional<quint32> bottomPts = {}, const char *topCodec = nullptr, int topBytes = 0);
     void put(SourceFrame source, const QImage &image, const QString &quality = {}, bool synthetic = false,
              int fps = 0, int generatedPanels = 3);
     qint64 deadline(SourceFrame source) const;

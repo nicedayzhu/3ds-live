@@ -28,6 +28,9 @@ struct TraceEvent {
     int missingFragments = 0;
     int updatedPanels = 0, generatedPanels = 0;
     std::optional<PanelStamp> generatedBottom;
+    QJsonObject fragmentLoss;
+    const char *wireCodec = nullptr;
+    int wireBytes = 0;
     QJsonObject json() const;
 };
 class Diagnostics {

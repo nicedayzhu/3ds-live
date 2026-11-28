@@ -82,12 +82,15 @@ class Canvas final : public QWidget {
         }
         QImage shown = image;
         const int panelScale = std::max(1, image.width() / 400);
-        if (screenLayout == "top-only" && image.height() > 1)
+        /* A 400x240 image is a single-panel (Old 3DS) frame: the layout
+         * crops below only make sense on the stacked 400x480 canvas. */
+        const bool stacked = image.height() > 240 * panelScale;
+        if (stacked && screenLayout == "top-only" && image.height() > 1)
             shown = image.copy(0, 0, image.width(), image.height() / 2);
-        else if (screenLayout == "bottom-only" && image.height() > 1)
+        else if (stacked && screenLayout == "bottom-only" && image.height() > 1)
             shown = image.copy(40 * panelScale, image.height() / 2, 320 * panelScale,
                                image.height() - image.height() / 2);
-        else if (screenLayout == "side-by-side" && image.height() > 1) {
+        else if (stacked && screenLayout == "side-by-side" && image.height() > 1) {
             const int half = image.height() / 2;
             const int scale = std::max(1, image.width() / 400);
             shown = QImage(720 * scale, 240 * scale, QImage::Format_RGB888);
@@ -172,6 +175,8 @@ class Viewer final : public QWidget {
     QComboBox *fps, *rate, *rateMode, *jpegQuality, *layoutChoice, *motion, *scale, *rifePrecision = nullptr;
     QString screenLayout = "stacked";
     QString targetLayout = "stacked";
+    /* Old 3DS: the canvas is one 400x240 panel, not a stacked 400x480. */
+    bool topOnly = false;
     QActionGroup *layoutGroup = nullptr;
     QImage lastFrame;
     QWidget *bottomWindow = nullptr;
@@ -382,7 +387,16 @@ class Viewer final : public QWidget {
                     .arg(number("device_sent_fps", 1), number("requested_fps")));
             row("上屏 / 下屏发送", QString("%1 / %2 FPS")
                     .arg(number("device_sent_top_fps", 1), number("device_sent_bottom_fps", 1)));
-            row("双屏收齐", number("fps_received", 1) + " FPS");
+            if (snapshot["native_gray_jpeg_frames"].toInteger() > 0) {
+                row("灰度上屏", "原生 JPEG · 400×240 · 目标 30 FPS");
+                row("电脑上屏收齐", number("fps_top_received", 1) + " FPS");
+            } else if (snapshot["tile_gray_frames"].toInteger() > 0) {
+                const bool native = snapshot["tile_gray_native_frames"].toInteger() > 0;
+                row("灰度上屏", native ? "清晰 · 400×240 · 20 FPS" : "流畅 · 200×120 · 30 FPS");
+                row("电脑上屏收齐", number("fps_top_received", 1) + " FPS");
+            } else {
+                row("双屏收齐", number("fps_received", 1) + " FPS");
+            }
             row("运动补帧 / 缓冲", QString("%1 / %2 ms").arg(motionName, number("playout_delay_ms")));
             section("编码");
             row("上屏 / 下屏编码", QString("%1 / %2 FPS")
@@ -1092,7 +1106,8 @@ class Viewer final : public QWidget {
     void updatePictureScale(const QString &mode, int value) {
         scale->setCurrentIndex(value == 2);
         scale->setEnabled(mode != "sr" && mode != "span" && mode != "fast-detail" && mode != "fbcnn-detail" && mode != "fbcnn-sr");
-        QSize target = (screenLayout == "top-only" || screenLayout == "separate") ? QSize(400 * value, 240 * value)
+        QSize target = topOnly ? QSize(400 * value, 240 * value)
+                     : (screenLayout == "top-only" || screenLayout == "separate") ? QSize(400 * value, 240 * value)
                      : screenLayout == "bottom-only" ? QSize(320 * value, 240 * value)
                      : screenLayout == "side-by-side" ? QSize(720 * value, 240 * value)
                      : QSize(400 * value, 480 * value);
@@ -1147,6 +1162,13 @@ class Viewer final : public QWidget {
             canvas->message(v["notice"].toString());
         if (v.contains("quality"))
             quality->setText(v["quality"].toString());
+        if (v.contains("topOnly")) {
+            const bool next = v["topOnly"].toBool();
+            if (next != topOnly) {
+                topOnly = next;
+                updatePictureScale("", scale ? scale->currentData().toInt() : 1);
+            }
+        }
         if (v.contains("layout")) {
             const QString next = v["layout"].toString();
             if (targetLayout != next) {

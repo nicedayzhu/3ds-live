@@ -4,7 +4,126 @@
 #include <QtCore>
 #include <QColor>
 #include <QDebug>
+extern "C" {
+#include "live_codec.h"
+#include "live_gray.h"
+}
+#include "live_tile_wire.h"
+#include "live_gray_mid.h"
 using namespace live;
+
+static bool checkMidGray() {
+    QByteArray raw(4 + LIVE_GRAY_MID_RAW_BYTES, char(0));
+    raw.replace(0, 4, "LG4R");
+    QImage reference(250, 150, QImage::Format_Grayscale8);
+    for (int x = 0; x < 250; ++x) {
+        for (int r = 0; r < 150; r += 2) {
+            const int a = (x + 3 * r) & 15, b = (5 * x + r + 7) & 15;
+            raw[4 + x * 75 + r / 2] = char(a | (b << 4));
+            reference.scanLine(149 - r)[x] = uchar(a * 17);
+            reference.scanLine(148 - r)[x] = uchar(b * 17);
+        }
+    }
+    const auto expected = reference.scaled(400, 240, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                                   .convertToFormat(QImage::Format_RGB888);
+    return decode(raw, 400) == expected && decode(raw, 320).isNull() && decode(raw.chopped(1), 400).isNull();
+}
+
+static bool checkGrayWire() {
+    QByteArray wire(LIVE_GRAY_TOP_BYTES, '\0');
+    wire.replace(0, 4, "LTG1");
+    // The top-left and bottom-right source pixels occupy different LCD columns
+    // and inverted rows. Each sampled pixel expands to a 2 x 2 display block.
+    wire[91] = char(0xf0);
+    wire[93] = char(0x10);
+    wire[4414] = char(0xf0);
+    wire[4415] = char(0x08);
+    const auto image = decode(wire, 400);
+    if (image.size() != QSize(400, 240) || image.format() != QImage::Format_RGB888 ||
+        !decode(wire, 320).isNull() || !decode(wire.chopped(1), 400).isNull() ||
+        !decode(wire + 'x', 400).isNull()) return false;
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x) {
+            const bool white = (x < 2 && y < 2) || (x >= 398 && y >= 238);
+            if (image.pixel(x, y) != (white ? qRgb(255,255,255) : qRgb(0,0,0))) return false;
+        }
+    auto grayPixel = [](QByteArray &payload, int height, int x, int y) {
+        const int row = height - 1 - y;
+        const int tile = 4 + ((x / 4) * (height / 4) + row / 4) * 3;
+        const int bit = (row % 4) * 4 + x % 4;
+        payload[tile] = char(0xf0);
+        payload[tile + 1 + bit / 8] |= char(1u << (bit % 8));
+    };
+    // The north-west corner of a black sample touches two white neighbours.
+    // Blend that one output pixel. The other three should still be black.
+    grayPixel(wire, 120, 50, 49);
+    grayPixel(wire, 120, 49, 50);
+    const auto diagonal = decode(wire, 400);
+    if (diagonal.pixel(100,100) != qRgb(128,128,128) ||
+        diagonal.pixel(101,100) != qRgb(0,0,0) || diagonal.pixel(100,101) != qRgb(0,0,0) ||
+        diagonal.pixel(101,101) != qRgb(0,0,0)) return false;
+
+    QByteArray native(LIVE_GRAY_NATIVE_BYTES, 0);
+    native.replace(0, 4, "LTG2");
+    for (int y = 0; y < 240; ++y)
+        for (int x = 0; x < 400; ++x)
+            if ((x + y) % 2) grayPixel(native, 240, x, y);
+    const auto full = decode(native, 400);
+    if (full.size() != QSize(400,240) || !decode(native,320).isNull() ||
+        !decode(native.chopped(1),400).isNull() || !decode(native + 'x',400).isNull()) return false;
+    for (int y = 0; y < 240; ++y)
+        for (int x = 0; x < 400; ++x)
+            if (full.pixel(x,y) != ((x + y) % 2 ? qRgb(255,255,255) : qRgb(0,0,0))) return false;
+    return true;
+}
+
+static bool checkTileWire() {
+    QByteArray raw(LIVE_TOP_TILE_BYTES, Qt::Uninitialized);
+    QByteArray packed(LIVE_TOP_TILE_BYTES, Qt::Uninitialized);
+    std::array<quint16, 200 * 120> pixels{};
+    LZ4_stream_t work;
+    quint32 seed = 123;
+    for (int pattern = 0; pattern < 3; ++pattern) {
+        for (int x = 0; x < 200; ++x) for (int y = 0; y < 120; ++y) {
+            seed = seed * 1664525 + 1013904223;
+            pixels[x * 120 + y] = pattern == 0 ? 0 : pattern == 1 ?
+                (x / 8 * 137 + y / 8 * 325) & 65535 : seed >> 16;
+        }
+        if (live_encode_top_tiles(pixels.data(), reinterpret_cast<uchar *>(raw.data()), raw.size()) !=
+            LIVE_TOP_TILE_BYTES) return false;
+        const auto n = live_tile_pack(&work, reinterpret_cast<const uchar *>(raw.data()), raw.size(),
+                                      reinterpret_cast<uchar *>(packed.data()), packed.size());
+        const auto original = decode(raw, 400);
+        if (original.isNull()) return false;
+        if (pattern == 2) {
+            if (n) return false;
+            continue;
+        }
+        if (!n || live_data_packets(quint32(n)) >= live_data_packets(raw.size())) return false;
+        const auto wire = packed.left(n);
+        if (decode(wire, 400) != original || !decode(wire, 320).isNull() ||
+            !decode(wire.chopped(2), 400).isNull() ||
+            !decode(wire + QByteArray(LIVE_TILE_PACK_LIMIT, '0'), 400).isNull()) return false;
+    }
+    return true;
+}
+
+static bool checkSampledJpeg() {
+    for (int w : {400, 320}) {
+        QImage small(w / 2, 120, QImage::Format_RGB888);
+        small.fill(Qt::red);
+        small.setPixelColor(0, 0, Qt::blue);
+        QByteArray jpeg;
+        QBuffer buffer(&jpeg);
+        if (!buffer.open(QIODevice::WriteOnly) || !small.save(&buffer, "JPEG")) return false;
+        const auto expected = QImage::fromData(jpeg, "JPEG")
+                                  .scaled(w, 240, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                                  .convertToFormat(QImage::Format_RGB888);
+        if (expected.isNull() || decode(jpeg, w) != expected || !decode(jpeg, w == 400 ? 320 : 400).isNull())
+            return false;
+    }
+    return true;
+}
 
 static bool checkLayout() {
     Images screens{QImage(400, 240, QImage::Format_RGB888), QImage(320, 240, QImage::Format_RGB888)};
@@ -64,11 +183,17 @@ static bool checkSpanFallback(const QDir &models) {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     configureOpenCV();
-    if (!checkLayout() || !checkJpegDetail())
+    if (!checkLayout() || !checkJpegDetail() || !checkSampledJpeg() || !checkTileWire() || !checkGrayWire() || !checkMidGray())
         return 1;
     if (argc == 1)
         return 0;
     const auto args = app.arguments();
+    if (args.size() == 4 && args[1] == "--decode-top") {
+        QFile input(args[2]);
+        if (!input.open(QIODevice::ReadOnly)) return 2;
+        const auto top = decode(input.readAll(), 400);
+        return !top.isNull() && top.save(args[3], "PNG") ? 0 : 3;
+    }
     if (args.size() == 3 && args[1] == "--span-fallback")
         return checkSpanFallback(QDir(args[2])) ? 0 : 1;
     int quality = 0;

@@ -1,5 +1,7 @@
 #include "transport.h"
 #include "test_jpeg_rows.h"
+#include "live_gray.h"
+#include "live_pair.h"
 #include <cstdlib>
 #include <QDebug>
 #include <QRandomGenerator>
@@ -176,6 +178,98 @@ static void independentPanels() {
     auto truncated = r15(3, 0, false);
     a.feed(truncated.left(35), 16);
     require(a.counts.invalid == invalid + 2, "Malformed R15 header accepted");
+}
+static void grayProtection() {
+    QByteArray image(LIVE_GRAY_TOP_BYTES, Qt::Uninitialized);
+    for (int i = 0; i < image.size(); ++i) image[i] = char(i * 13 + i / 257);
+    image.replace(0, 4, "LTG1");
+    std::array<QByteArray, 6> packets;
+    for (int i = 0; i < 6; ++i) {
+        QByteArray payload;
+        if (i < 4) payload = image.mid(i * Chunk, Chunk);
+        else {
+            uint8_t scratch[LIVE_CHUNK];
+            const auto *parity = live_top_parity(reinterpret_cast<const uint8_t *>(image.constData()), image.size(),
+                                                 i - 4, LIVE_PARITY, scratch);
+            payload = QByteArray(reinterpret_cast<const char *>(parity), Chunk);
+        }
+        packets[i] = message(i < 4 ? "R26P" : "R26F", {1, 1, 10, LIVE_GRAY_TOP_BYTES, 0,
+                             quint32(i < 4 ? i : i - 4), 30, 0}) + payload;
+    }
+    // Each stripe has two data packets and independent parity. Exhaust both
+    // parity-first and data-first arrivals with every erasure combination.
+    for (int lost = 0; lost < 64; ++lost) for (int rotation : {0, 4}) {
+        Assembler a;
+        int delivered = 0;
+        a.onPanels = [&](Pair update) {
+            require(update.screens[0] == image && update.screens[1].isEmpty(), "Corrupt R26 recovery");
+            ++delivered;
+        };
+        for (int order = 0; order < 6; ++order) {
+            const int i = (order + rotation) % 6;
+            if (!(lost & (1 << i))) a.feed(packets[i], order + 1);
+        }
+        bool recoverable = qPopulationCount(quint32(lost & 0x15)) <= 1 &&
+                           qPopulationCount(quint32(lost & 0x2a)) <= 1;
+        require(delivered == int(recoverable), "Incorrect R26 erasure result");
+        require(a.counts.topDataDatagrams == 4 - qPopulationCount(quint32(lost & 15)) &&
+                a.counts.topParityDatagrams == 2 - qPopulationCount(quint32((lost >> 4) & 3)),
+                "Incorrect R26 wire diagnostics");
+    }
+    Assembler a;
+    a.feed(packets[1], 10);
+    a.feed(packets[5], 11);
+    auto mixed = packets[0];
+    mixed.replace(0, 4, "R15P");
+    a.feed(mixed, 12);
+    require(a.counts.invalid == 1, "Mixed R15 and R26 stripes");
+    bool reported = false;
+    a.onIncomplete = [&](quint32, quint32, qint64, int missing, const QJsonObject &detail) {
+        require(missing == 2 && detail["missing_data_indices"].toArray() == QJsonArray{0, 2} &&
+                detail["stripe_count"].toInt() == 2 && detail["received_parity_mask"].toInt() == 2,
+                "Incomplete R26 diagnostic lost stripe identity");
+        reported = true;
+    };
+    a.expire(2000000);
+    require(reported, "No R26 expiry trace");
+
+    // Native is 16 data datagrams plus the same two interleaved XOR stripes.
+    QByteArray native(LIVE_GRAY_NATIVE_BYTES, Qt::Uninitialized);
+    for (int i = 0; i < native.size(); ++i) native[i] = char((i / Chunk) * 53 + i * 19);
+    native.replace(0, 4, "LTG2");
+    const int chunks = (native.size() + Chunk - 1) / Chunk;
+    auto nativePacket = [&](int i) {
+        const bool parity = i >= chunks;
+        const int index = parity ? i - chunks : i;
+        QByteArray b = message(parity ? "R27F" : "R27P",
+                               {1, 2, 50000, LIVE_GRAY_NATIVE_BYTES, 0, quint32(index), 20, 0});
+        if (!parity) return b + native.mid(i * Chunk, Chunk);
+        uint8_t scratch[LIVE_CHUNK];
+        const auto *piece = live_top_parity(reinterpret_cast<const uint8_t *>(native.constData()),
+                                            native.size(), index, 2, scratch);
+        return b + QByteArray(reinterpret_cast<const char *>(piece), Chunk);
+    };
+    Assembler full;
+    int received = 0;
+    full.onPanels = [&](Pair update) {
+        require(update.fps == 20 && update.screens[0] == native && update.screens[1].isEmpty(),
+                "Native gray frame lost source detail during FEC");
+        ++received;
+    };
+    auto wrongRate = nativePacket(0);
+    wrongRate[28] = 30;
+    full.feed(wrongRate, 1);
+    full.feed(nativePacket(1).replace(0, 4, "R26P"), 2);
+    require(full.counts.invalid == 2, "Accepted native size with wrong profile or rate");
+    for (int i = chunks + 1; i >= 0; --i)
+        if (i != 0 && i != chunks - 1) full.feed(nativePacket(i), 3 + chunks + 1 - i);
+    require(received == 1 && full.counts.repaired == 2 && full.counts.topDataDatagrams == chunks - 2 &&
+            full.counts.topParityDatagrams == 2, "Native gray position or tail recovery failed");
+
+    Assembler mismatch;
+    native.replace(0, 4, "LTG1");
+    for (int i = 0; i < chunks; ++i) mismatch.feed(nativePacket(i), 20 + i);
+    require(mismatch.counts.invalid == 1 && !mismatch.counts.complete, "Accepted native R27 with a smooth LTG1 tag");
 }
 static void recoveredUpper() {
     Assembler a;
@@ -488,7 +582,7 @@ int main() {
     require(complete && complete->seq == 0, "Sequence wrap dropped frame");
     require(!assembler.feed(packet("R10P", 1, 0, first), 1050), "Unexpected frame");
     int reported = 0;
-    assembler.onIncomplete = [&](quint32 seq, quint32 pts, qint64 firstPacket, int missing) {
+    assembler.onIncomplete = [&](quint32 seq, quint32 pts, qint64 firstPacket, int missing, const QJsonObject &) {
         require(seq == 1 && pts == 1000 && firstPacket == 1050 && missing == 2, "Incomplete trace identity");
         ++reported;
     };
@@ -506,6 +600,7 @@ int main() {
     delayedFragments(source);
     independentPanels();
     recoveredUpper();
+    grayProtection();
     lowRateRecovery();
     senderLimitedRecovery();
     restartRows();

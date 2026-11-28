@@ -15,7 +15,10 @@
 #include "live_jpeg_wire.h"
 extern "C" {
 #include "live_codec.h"
+#include "live_gray.h"
 }
+#include "live_tile_wire.h"
+#include "live_gray_mid.h"
 #include <QtEndian>
 #include <map>
 #include <mutex>
@@ -30,14 +33,73 @@ void configureOpenCV() {
     // Two small panels share the PC with the GPU submission, audio and GUI threads.
     cv::setNumThreads(std::min(2, cv::getNumberOfCPUs()));
 }
+// The sampled gray decoder replicates each source pixel to a 2x2 square.
+// Soften just the corner of a diagonal staircase. A horizontal/vertical edge,
+// a flat field and an isolated one-pixel dot keep their original contrast.
+static QImage reconstructGrayEdges(const QImage &sampled) {
+    QImage out = sampled.copy();
+    if (out.isNull()) return {};
+    for (int y = 2; y + 2 < sampled.height(); y += 2) {
+        const auto *above = sampled.constScanLine(y - 2);
+        const auto *center = sampled.constScanLine(y);
+        const auto *below = sampled.constScanLine(y + 2);
+        auto *upper = out.scanLine(y), *lower = out.scanLine(y + 1);
+        for (int x = 2; x + 2 < sampled.width(); x += 2) {
+            const int at = x * 3;
+            const int n = above[at], s = below[at], w = center[at - 6], e = center[at + 6];
+            if (n == s || w == e) continue;
+            const int c = center[at];
+            const auto blend = [c](uchar *dst, int a, int b) {
+                if (a == b && a != c) std::fill_n(dst, 3, uchar((a + c + 1) / 2));
+            };
+            blend(upper + at, n, w);
+            blend(upper + at + 3, n, e);
+            blend(lower + at, s, w);
+            blend(lower + at + 3, s, e);
+        }
+    }
+    return out;
+}
 QImage decode(const QByteArray &wire, int w) {
     if (wire.size() < 12)
         return {};
-    if (wire.startsWith("LTC1")) {
-        if (qFromLittleEndian<quint16>(wire.data() + 4) != w)
+    if (wire.startsWith("LG4R")) {
+        if (w != 400 || wire.size() != 4 + LIVE_GRAY_MID_RAW_BYTES) return {};
+        const auto *samples = reinterpret_cast<const uchar *>(wire.constData() + 4);
+        QImage image(LIVE_GRAY_MID_WIDTH, LIVE_GRAY_MID_HEIGHT, QImage::Format_Grayscale8);
+        if (image.isNull()) return {};
+        for (int y = 0; y < image.height(); ++y) {
+            auto *line = image.scanLine(y);
+            const int row = LIVE_GRAY_MID_HEIGHT - 1 - y;
+            const int shift = (row & 1) * 4;
+            for (int x = 0; x < image.width(); ++x)
+                line[x] = uchar(((samples[x * (LIVE_GRAY_MID_HEIGHT / 2) + row / 2] >> shift) & 15) * 17);
+        }
+        return image.scaled(400, 240, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                    .convertToFormat(QImage::Format_RGB888);
+    }
+    const bool nativeGray = wire.startsWith("LTG2");
+    if (nativeGray || wire.startsWith("LTG1")) {
+        if (w != 400 || wire.size() != (nativeGray ? LIVE_GRAY_NATIVE_BYTES : LIVE_GRAY_TOP_BYTES)) return {};
+        QImage image(400, 240, QImage::Format_RGB888);
+        if (image.isNull() || live_decode_gray_top(reinterpret_cast<const uchar *>(wire.constData()), wire.size(),
+                                                   image.bits(), image.sizeInBytes()) < 1) return {};
+        return nativeGray ? image : reconstructGrayEdges(image);
+    }
+    const bool packedTile = wire.startsWith("LTCZ");
+    if (packedTile || wire.startsWith("LTC1")) {
+        QByteArray restored;
+        if (packedTile) {
+            if (w != 400) return {};
+            restored.resize(LIVE_TOP_TILE_BYTES);
+            if (!live_tile_unpack(wire.constData(), wire.size(), restored.data())) return {};
+        }
+        const auto &tile = packedTile ? restored : wire;
+        if (qFromLittleEndian<quint16>(tile.constData() + 4) != w ||
+            qFromLittleEndian<quint16>(tile.constData() + 6) != 240)
             return {};
         QImage img(w, 240, QImage::Format_RGB888);
-        return live_decode(reinterpret_cast<const uchar *>(wire.data()), wire.size(), img.bits(),
+        return live_decode(reinterpret_cast<const uchar *>(tile.constData()), tile.size(), img.bits(),
                            img.sizeInBytes()) > 0
                    ? img
                    : QImage();
@@ -63,7 +125,16 @@ QImage decode(const QByteArray &wire, int w) {
     QBuffer buffer(&jpeg);
     buffer.open(QIODevice::ReadOnly);
     QImageReader reader(&buffer, "jpeg");
-    if (reader.size() != QSize(w, 240))
+    const QSize panel(w, 240);
+    if (!compact && (w == 400 || w == 320) && reader.size() == QSize(w / 2, 120)) {
+        // Half-size panels arrive box-filtered from the console (the Old 3DS
+        // quarter reader). Bilinear doubling keeps gradients smooth instead of
+        // turning every sample into a hard 2x2 block.
+        auto sampled = reader.read();
+        if (sampled.isNull()) return {};
+        return sampled.scaled(panel, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
+    }
+    if (reader.size() != panel)
         return {};
     // R12 frames use our fixed baseline JPEG header. Decode straight into the
     // final RGB888 buffer, preserving Qt metadata handling for other JPEGs.
@@ -83,7 +154,31 @@ QImage decode(const QByteArray &wire, int w) {
     }
     return reader.read().convertToFormat(QImage::Format_RGB888);
 }
-QImage compose(const Images &screens, int scale) {
+QImage compose(const Images &screens, int scale, bool singleTop) {
+    if (singleTop) {
+        /* Old 3DS: one top panel, no lower screen. Keep the 5:3 source
+         * aspect so the window and the recording match the stream. */
+        QImage canvas(400 * scale, 240 * scale, QImage::Format_RGB888);
+        const QImage &top = screens[0];
+        if (top.isNull()) {
+            canvas.fill(Qt::black);
+            return canvas;
+        }
+        if (scale == 1 && top.format() == canvas.format() && top.size() == QSize(400, 240)) {
+            const int stride = int(canvas.bytesPerLine());
+            uchar *dst = canvas.bits();
+            for (int y = 0; y < 240; ++y) {
+                memcpy(dst, top.constScanLine(y), 1200);
+                dst += stride;
+            }
+            return canvas;
+        }
+        canvas.fill(Qt::black);
+        QPainter painter(&canvas);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, scale != 1);
+        painter.drawImage(QRect(0, 0, 400 * scale, 240 * scale), top);
+        return canvas;
+    }
     QImage canvas(400 * scale, 480 * scale, QImage::Format_RGB888);
     if (scale == 1 && screens[0].format() == canvas.format() && screens[1].format() == canvas.format() &&
         screens[0].size() == QSize(400, 240) && screens[1].size() == QSize(320, 240)) {
