@@ -32,7 +32,7 @@ static void test_uniform_screen(void)
 {
 	memset(frame, 128, sizeof frame);
 	memset(packed, 0xa5, sizeof packed);
-	fb_bgr8_gray4_quarter(packed, frame, PITCH, 200);
+	fb_bgr8_gray4_quarter(packed, frame, PITCH, 200, false);
 	/* gray_mix(8, 8, 8) = 8, two rows per byte. */
 	for (unsigned i = 0; i < sizeof packed; ++i)
 		assert(packed[i] == 0x88);
@@ -47,7 +47,7 @@ static void test_samples_every_second_pixel(void)
 			put(x, y, (x & 1) ? 0 : 255, (x & 1) ? 0 : 255,
 			    (x & 1) ? 0 : 255);
 	memset(packed, 0xa5, sizeof packed);
-	fb_bgr8_gray4_quarter(packed, frame, PITCH, 200);
+	fb_bgr8_gray4_quarter(packed, frame, PITCH, 200, false);
 	for (unsigned i = 0; i < sizeof packed; ++i)
 		assert(packed[i] == 0xff);
 
@@ -57,7 +57,7 @@ static void test_samples_every_second_pixel(void)
 			put(x, y, (y & 1) ? 0 : 255, (y & 1) ? 0 : 255,
 			    (y & 1) ? 0 : 255);
 	memset(packed, 0xa5, sizeof packed);
-	fb_bgr8_gray4_quarter(packed, frame, PITCH, 200);
+	fb_bgr8_gray4_quarter(packed, frame, PITCH, 200, false);
 	for (unsigned i = 0; i < sizeof packed; ++i)
 		assert(packed[i] == 0xff);
 }
@@ -70,7 +70,7 @@ static void test_keeps_the_picture(void)
 			put(x, y, x < 200 ? 240 : 0, x < 200 ? 240 : 0,
 			    x < 200 ? 240 : 0);
 	memset(packed, 0xa5, sizeof packed);
-	fb_bgr8_gray4_quarter(packed, frame, PITCH, 200);
+	fb_bgr8_gray4_quarter(packed, frame, PITCH, 200, false);
 	for (unsigned x = 0; x < 200; ++x)
 		for (unsigned i = 0; i < 60; ++i) {
 			unsigned byte = packed[x * 60 + i];
