@@ -1,5 +1,6 @@
 #include <3ds.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/stat.h>
 #include "buffers.h"
 #include "small_memory.h"
@@ -188,6 +189,28 @@ static Result apply_indicator(ModuleState state, LedState light)
 	Result rc = status_led_apply(light);
 	LightLock_Unlock(&indicatorLock);
 	return rc;
+}
+
+/*
+ * The launcher leaves the build it just installed in update.txt. When that
+ * names another build and nothing is streaming, this module steps aside so
+ * the launcher can start the new one without a reboot.
+ */
+static bool update_build_changed(void)
+{
+	FILE *file = fopen("sdmc:/3ds/3ds-live/update.txt", "r");
+	char line[96];
+	bool changed = false;
+
+	if (!file)
+		return false;
+	if (fgets(line, sizeof line, file)) {
+		line[strcspn(line, "\r\n")] = '\0';
+		changed = !strncmp(line, "build=", 6) &&
+			  strcmp(line + 6, live_module_build_id) != 0;
+	}
+	fclose(file);
+	return changed;
 }
 
 static void update_status(ModuleState state, Result result, LedState light)
@@ -504,6 +527,7 @@ int main(void)
 	bool held = false;
 #endif
 	u64 homeResumeAt = 0;
+	u64 nextUpdateCheck = 0;
 	while (!quit) {
 		while (notification &&
 		       svcWaitSynchronization(notification, 0) == 0) {
@@ -665,6 +689,15 @@ int main(void)
 						capture_poll();
 				}
 			}
+		}
+		/* Replacing the CXI must not need a reboot: when the launcher
+		 * has installed another build, leave as soon as nothing
+		 * streams. */
+		if (!running && awake &&
+		    svcGetSystemTick() >= nextUpdateCheck) {
+			nextUpdateCheck = svcGetSystemTick() + SYSCLOCK_ARM11;
+			if (update_build_changed())
+				break;
 		}
 		ModuleState state = MODULE_IDLE;
 		if (!awake)

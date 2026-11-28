@@ -44,6 +44,19 @@ static const char *build_id = LIVE_MODULE_BUILD_ID;
 enum resident_module { UNCONFIRMED, CURRENT_BUILD, OLD_IDLE, OLD_BUSY };
 static const char status_path[] = "sdmc:/3ds/3ds-live/status.txt";
 
+/* The resident module polls this file and exits when it names a build other
+ * than its own. Replacing the CXI then needs no reboot even when the
+ * notification below is missed. */
+static void write_build_marker(const char *id)
+{
+	FILE *file = fopen("sdmc:/3ds/3ds-live/update.txt", "w");
+
+	if (!file)
+		return;
+	fprintf(file, "build=%s\n", id);
+	fclose(file);
+}
+
 static enum resident_module resident_status(u32 pid)
 {
 	FILE *status = fopen(status_path, "r");
@@ -219,6 +232,7 @@ LauncherPage launcher_module_start(struct launcher_module_watch *watch,
 		*detail = (u32)install_errno;
 		return UI_INSTALL;
 	}
+	write_build_marker(build_id);
 	u32 pid = running_pid();
 	if (pid) {
 		// A status update briefly truncates the file. Allow the writer
