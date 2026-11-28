@@ -40,7 +40,7 @@ struct live_tile_phase {
 struct live_gray_capture_stats {
 	uint64_t dma_wait_us, sample_us, dma_bytes;
 	uint32_t attempts, dma_groups, vram_dma_frames, dma_frames;
-	uint32_t direct_frames, dma_failures, cancelled;
+	uint32_t direct_frames, dma_failures, cancelled, flipped_frames;
 	uint32_t format_frames[5], wide_frames;
 	uint32_t probe_dma_attempts, probe_dma_failed, probe_dma_unfinished;
 };

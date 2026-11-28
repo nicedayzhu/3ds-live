@@ -63,12 +63,12 @@ static void write_gray_jpeg(FILE *f, const struct live_top_capture_stats *s)
 	    "gray_capture_dma_bytes=%llu\ngray_capture_dma_wait_us=%llu\n"
 	    "gray_capture_sample_us=%llu\ngray_capture_vram_dma_frames=%lu\n"
 	    "gray_capture_dma_frames=%lu\ngray_capture_direct_frames=%lu\n"
-	    "gray_capture_dma_failures=%lu\ngray_capture_cancelled=%lu\n"
-	    "gray_capture_wide_frames=%lu\n",
+	    "gray_capture_flipped_frames=%lu\ngray_capture_dma_failures=%lu\n"
+	    "gray_capture_cancelled=%lu\ngray_capture_wide_frames=%lu\n",
 	    U32(c->attempts), U32(c->dma_groups), U64(c->dma_bytes),
 	    U64(c->dma_wait_us), U64(c->sample_us), U32(c->vram_dma_frames),
-	    U32(c->dma_frames), U32(c->direct_frames), U32(c->dma_failures),
-	    U32(c->cancelled), U32(c->wide_frames));
+	    U32(c->dma_frames), U32(c->direct_frames), U32(c->flipped_frames),
+	    U32(c->dma_failures), U32(c->cancelled), U32(c->wide_frames));
 	for (unsigned i = 0; i < 5; ++i)
 		fprintf(f, "gray_capture_format%u_frames=%lu\n", i,
 			U32(c->format_frames[i]));

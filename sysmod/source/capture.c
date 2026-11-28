@@ -410,7 +410,7 @@ static bool native_direct_frame(u8 *dst, u32 address, u32 format, u32 pitch,
  * publishing a torn one.
  */
 bool small_capture_gray_top(u8 *gray, u32 generation, bool (*current)(u32),
-			    bool *vram)
+			    bool *vram, bool *native)
 {
 	const volatile u32 *lcd = (const volatile u32 *)0x1EF00400u;
 	const u32 mode = lcd[0x70 / 4], stride = lcd[0x90 / 4];
@@ -421,6 +421,10 @@ bool small_capture_gray_top(u8 *gray, u32 generation, bool (*current)(u32),
 	const bool mapped_vram = in_vram(address);
 	if (vram)
 		*vram = mapped_vram;
+	/* Only a DMA copy is fast enough to keep the whole panel; reading
+	 * mapped VRAM in place has to settle for the quarter panel. */
+	if (native)
+		*native = !mapped_vram && (format & 7u) == FB_BGR8;
 	if (format > 4 || stride < row_bytes ||
 	    stride > LIVE_CAPTURE_MAX_STRIDE)
 		return false;
@@ -461,6 +465,10 @@ bool small_capture_gray_top(u8 *gray, u32 generation, bool (*current)(u32),
 		if (copied)
 			s->direct_frames++;
 	}
+	/* A flip during the read mixes two buffers: count it for live-stats. */
+	if (copied && lcd[0x70 / 4] == mode &&
+	    lcd[(lcd[0x78 / 4] & 1) ? 0x6c / 4 : 0x68 / 4] != address)
+		++s->flipped_frames;
 	s->sample_us += sample * 1000000ull / SYSCLOCK_ARM11;
 	s->dma_wait_us += wait * 1000000ull / SYSCLOCK_ARM11;
 	if (!current(generation)) {

@@ -53,6 +53,7 @@ struct gray_job {
 	u64 begin;
 	u32 capture_us;
 	bool vram;
+	bool native;
 };
 
 static struct {
@@ -210,12 +211,12 @@ static void record_encoder(u32 us, u32 size)
 
 /* Read one quarter frame into dst. Runs on the capture thread. */
 static bool capture_frame(u8 *dst, u32 generation, u64 begin,
-			  struct gray_frame_cost *cost)
+			  struct gray_frame_cost *cost, bool *native)
 {
 	bool vram = false;
 	u32 sends = video_send_count();
 	bool ok = small_capture_gray_top(dst, generation, small_capture_current,
-					 &vram);
+					 &vram, native);
 	cost->capture_us = elapsed_us(begin, svcGetSystemTick());
 	cost->vram = vram;
 	record_capture(vram, ok, cost->capture_us, video_send_count() != sends);
@@ -242,9 +243,13 @@ static void encode_job(const struct gray_job *job, const u8 *pixels)
 	u32 sends = video_send_count();
 	u64 encode_begin = svcGetSystemTick();
 	unsigned limited = 0;
-	u32 size = live_jpeg_encode_gray4(pixels, q, out, MAX_JPEG,
-					  small_capture_current,
-					  job->generation, &limited);
+	u32 size = job->native
+		       ? live_jpeg_encode_gray4(pixels, q, out, MAX_JPEG,
+						small_capture_current,
+						job->generation, &limited)
+		       : live_jpeg_encode_gray4_quarter(
+			     pixels, q, out, MAX_JPEG, small_capture_current,
+			     job->generation, &limited);
 	u64 done = svcGetSystemTick();
 	u32 jpeg_us = elapsed_us(encode_begin, done);
 	record_gray_encode_split();
@@ -398,7 +403,9 @@ void small_video_frame(u32 pts, u32 generation)
 	LightLock_Unlock(&stage.lock);
 
 	struct gray_frame_cost cost = {0};
-	if (!capture_frame(gray_slot(index), generation, begin, &cost)) {
+	bool native = false;
+	if (!capture_frame(gray_slot(index), generation, begin, &cost,
+			   &native)) {
 		enum capture_outcome why = CT_CAPTURE_FAILED;
 		if (!small_capture_current(generation))
 			why = CT_INVALIDATED;
@@ -414,6 +421,7 @@ void small_video_frame(u32 pts, u32 generation)
 	    .begin = begin,
 	    .capture_us = cost.capture_us,
 	    .vram = cost.vram,
+	    .native = native,
 	};
 	++stage.tail;
 	LightLock_Unlock(&stage.lock);

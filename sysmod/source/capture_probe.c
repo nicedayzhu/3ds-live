@@ -67,8 +67,9 @@ static unsigned measure(u64 *elapsed)
 			break;
 		}
 		struct sample *s = &data->samples[slot];
-		bool vram = false;
-		bool ok = small_capture_gray_top(dest, 0, current, &vram);
+		bool vram = false, native = false;
+		bool ok =
+		    small_capture_gray_top(dest, 0, current, &vram, &native);
 		u64 done = svcGetSystemTick();
 		s->start_us = us(since);
 		s->capture_us = us(done - tick);
