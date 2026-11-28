@@ -184,10 +184,11 @@ DSP 混音 --audio_main--> live_audio_submit -> send_audio（IMA ADPCM，R9A1）
 
 ## 4. Old 3DS：单上屏灰度
 
-老机只有**一种**视频格式，没有模式开关：上屏按 200×120 采样（隔行隔列各取一个 4 位亮度
-样本）、单分量灰度 JPEG、播放器放大回 400×240、目标 30 FPS、带宽上限 600000 B/s、无音频、
-无下屏、无行复用、无补片。之所以不是原生 400×240：单帧要 22–25 ms 取屏加约 42 ms 编码，
-只能到 12–18 FPS；四分之一分辨率把取屏和编码都降到约 1/4，30 FPS 才有余量。设计说明见
+老机只有**一种**视频格式，没有模式开关：上屏按 400×120 采样（每列都取、隔行取一个 4 位亮度
+样本）、单分量灰度 JPEG、播放器只把高度放大回 400×240、目标 30 FPS、带宽上限 600000 B/s、
+无音频、无下屏、无行复用、无补片。之所以不是原生 400×240：一帧 288 KB，而 VRAM 桥只有约
+14 MB/s，读一次要 20 ms、跨过了 16.7 ms 的显示场（实测 41% 的取帧跨换页 → 画面水波状撕裂），
+且编码要 23 ms。半高面板读 144 KB、约 10 ms，落在同一个场里，编码也降到约 11 ms。设计说明见
 `docs/3DS_ARCHITECTURE.md` 的「Old 3DS：单上屏灰度」一节，报文见
 `live/docs/PROTOCOL.md` 的「Old 3DS native grayscale JPEG (R28)」。
 
@@ -211,12 +212,12 @@ DSP 混音 --audio_main--> live_audio_submit -> send_audio（IMA ADPCM，R9A1）
 
 ```
 上屏 (BGR8，VRAM 或 FCRAM)
-  → small_capture_gray_top()                          （唯一入口：200×120、每列 60 字节）
-       ├ 已映射 VRAM：native_direct_frame() 原地隔行隔列读，约 72 KB
-       └ FCRAM：native_dma_frame() 分组 IPCDMA 后再同样取样（72 KB 有效读取）
-     两种内存都走 fb_to_gray4_quarter()；非 BGR8 格式由它的通用版本逐字节取样，没有整帧回退。
+  → small_capture_gray_top()                          （唯一入口：400×120、每列 60 字节）
+       ├ 已映射 VRAM：native_direct_frame() 原地分列读取（64 位加载先取整列）
+       └ FCRAM：native_dma_frame() 分组 IPCDMA 后在缓存里取样
+     两者都走 fb_to_gray4_half()，读之前先 align_to_flip() 等一次换页。
   → 双槽环（core 0 的编码线程）
-  → live_jpeg_encode_gray4_quarter()                  （375 个 MCU，200×120 单分量 JPEG）
+  → live_jpeg_encode_gray4_half()                     （750 个 MCU，400×120 单分量 JPEG）
   → pending 队列（单面板，length[1] = 0）
   → send_top_frame(): R28P ×N + R28F ×2（1168 字节片、两条交替 XOR 校验）
 ```
@@ -233,8 +234,9 @@ DSP 混音 --audio_main--> live_audio_submit -> send_audio（IMA ADPCM，R9A1）
   `compact_jpeg = false`、`screen_mask = 1`。
 - `apply_screen_mask_locked()` 在老机上直接返回：接收端的 `R23C {mask=3}` 不会把老机拉回双屏。
 - JPEG 编码器要求输出缓冲容量 ≥ `LIVE_GRAY_JPEG_MAX_BYTES`(12848)，画质围绕目标
-  `LIVE_GRAY_JPEG_TARGET_BYTES`(6144) 自适应；质量自动上限 `LIVE_GRAY_QUALITY_MAX`(80)，
-  四分之一分辨率的带宽几乎免费，上限比原生分辨率的 55 高。
+  `LIVE_GRAY_JPEG_TARGET_BYTES`(9344) 自适应；质量自动上限 `LIVE_GRAY_QUALITY_MAX`(75)。
+  半高面板（400×120）把时间和带宽都省下一大半，于是质量从 55 提到 75：四比特源只有 16 级，
+  高画质买到的是"不再叠加第二重量化"，平坦区域不再出现块边。
 - 编码器的行列数是参数：`encode_gray4(..., rows, columns)`，打包列宽 `4 * rows` 字节；
   原生 400×240 入口（`live_jpeg_encode_gray4`、`live_jpeg_encode_gray4_bands`）保留给离线探针，
   打包布局不变（每列 `4 * rows` 字节、低半字节是较小的一行）。
@@ -250,13 +252,13 @@ DSP 混音 --audio_main--> live_audio_submit -> send_audio（IMA ADPCM，R9A1）
 | 位置 | 含义 |
 | --- | --- |
 | `sysmod/source/live_config.h` | `LIVE_OLD_FPS 30`、`LIVE_OLD_MAX_RATE 600000`、`live_limit_old_model()` |
-| `codec/include/live_jpeg.h` | `LIVE_GRAY_QUARTER_BYTES`(12000)、`LIVE_GRAY_FRAME_BYTES`(48000，整帧回退)、`LIVE_GRAY_JPEG_TARGET_BYTES`(6144)、`LIVE_GRAY_JPEG_MAX_BYTES`(12848)、`LIVE_GRAY_QUALITY_MAX`(80) |
+| `codec/include/live_jpeg.h` | `LIVE_GRAY_HALF_BYTES`(24000)、`LIVE_GRAY_JPEG_TARGET_BYTES`(9344)、`LIVE_GRAY_JPEG_MAX_BYTES`(12848)、`LIVE_GRAY_QUALITY_MAX`(75) |
 | `codec/include/convert.h` | `fb_bgr8_gray4_quarter()`：每列 60 字节的隔行隔列取样 |
 | `R7ST` word 16 / 17 | 600000 / `1 << 30` |
 | `sdmc:/3ds/3ds-live/status.txt` | `model=Old3DS|New3DS` |
 | `live-stats.txt`、`live-stats-gray.txt` | 灰度帧数/字节/峰值、取屏耗时、每 5 秒窗口、提交序号 |
 
-带宽是上限而非目标：200×120 的 JPEG 目标 6144 字节/帧，30 FPS 约 200 kB/s 有效载荷。2026-11-28
+带宽是上限而非目标：400×120 的 JPEG 约 6 KB/帧，30 FPS 约 180 kB/s 有效载荷。2026-11-28
 从 192.168.0.103 实测 FTP `/devZero` 三轮为 649,740 / 607,537 / 586,767 B/s，最慢一轮略低于
 600000 上限；如果真机测试看到缺片，先把 `bytes_per_second` 降到 500000–550000 再比。
 
@@ -264,9 +266,9 @@ DSP 混音 --audio_main--> live_audio_submit -> send_audio（IMA ADPCM，R9A1）
 
 - 收到 `R28P` 判定为单上屏流，`Pipeline::setTopOnly(true)`；`compose(..., singleTop)` 输出
   **400×240** 画布而不是 400×480 带黑下屏。
-- `transport.cpp` 的 `nativeGrayJpeg()` 接受两种几何：400×240（旧固件）和 200×120（当前固件），
-  都要求单分量；`imaging.cpp` 对 200×120 做 `SmoothTransformation` 双线性放大（不是 2×2 硬块），
-  之后画布、录制、AI 增强仍然只看到 400×240。
+- `transport.cpp` 的 `nativeGrayJpeg()` 接受 400×240、400×120（当前固件）和 200×120（旧固件），
+  都要求单分量；`imaging.cpp` 对 400×120 只把高度放大到 400×240（水平是原生像素），对 200×120
+  才两个方向都放大，之后画布、录制、AI 增强仍然只看到 400×240。
 - 播放器窗口、`Timeline` 的旧面板补丁、MP4/RTSP 输出都按画布尺寸判断「单屏 / 双屏」，
   改动这些地方时保持 `height == 480 * scale` / `240 * scale` 的判定一致。
 - `receiver.cpp` 的 `top_only` 字段会出现在 stats JSON 里，client 据此调整窗口。
@@ -295,7 +297,7 @@ PC 端仍保留这些旧格式的解码器与 `receiver_top_tiles` 用例，作�
 1. `status.txt` 出现 `model=Old3DS`，且安装的是 `3dslive-old.cxi`（否则配额不足会启动失败）。
 2. 播放器底栏显示 30 FPS / 0.60 MB/s，画面是 400×240 单屏，无黑下屏。
 3. 持续运动场景按 F12 观察一分钟：上屏收齐 FPS、源呈现 FPS、最长间隔。
-4. 停流后看 `live-stats.txt`：`source_layout=gray4_200x120_point_vram_or_dma`、
+4. 停流后看 `live-stats.txt`：`gray_capture_flipped_frames` 应接近 0（撕裂消失的硬指标）、
    取屏成功/失败、`gray_jpeg_mean_bytes`（应约 3–7 KB）、每 5 秒窗口 `pipeline_mean_us`
    是否稳定低于 33.33 ms；`screen0_convert_mean_us` 应从约 22 ms 降到约 5 ms。
 5. 扩展内存标题可能让掌机启动时重启，属于已知限制。

@@ -26,14 +26,17 @@
  * fit with room to spare, so a capture always stays inside one field. */
 #define LIVE_GRAY_HALF_BYTES (400u * 120u / 2u)
 #define LIVE_GRAY_QUARTER_BYTES (200u * 120u / 2u)
-/* Native frame size: the Old 3DS streams the whole top screen again now that
- * capture and encoding run on different cores. */
+/* Full 400x240 packed frame: no longer streamed, kept for the offline probe
+ * and the ring slots. */
 #define LIVE_GRAY_FRAME_BYTES (400u * 240u / 2u)
 #define LIVE_GRAY_JPEG_TARGET_BYTES 9344u
 #define LIVE_GRAY_JPEG_MAX_BYTES 12848u
-/* Automatic quality stops here: the four-bit source has 16 levels, and a
- * higher setting only spends bits on the DCT of those steps. */
-#define LIVE_GRAY_QUALITY_MAX 55u
+/* Automatic quality stops here. The four-bit source has 16 levels, so what
+ * quality buys is the absence of a second quantization on top of them: at 55
+ * flat areas show block edges, at 75 they stay clean. The half-height panel
+ * leaves both the time (entropy about +2 ms) and the bandwidth (about 6 KB a
+ * frame, 180 kB/s at 30 FPS) for it. */
+#define LIVE_GRAY_QUALITY_MAX 75u
 /* Native 400x240 LCD columns, low nibble first from the bottom of the LCD.
  * Writes a complete single-component JPEG. One Old 3DS capture worker owns
  * this encoder. Failed/cancelled output is not published. limited_blocks
