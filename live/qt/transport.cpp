@@ -23,6 +23,8 @@ static bool newer(quint32 a, quint32 b) {
     return qint32(a - b) > 0;
 }
 int supportedCaptureFps(int requested, int supported, int current) {
+    if (supported == int(LIVE_OLD_FPS_MASK))
+        return requested == LIVE_OLD_EXPERIMENTAL_FPS ? LIVE_OLD_EXPERIMENTAL_FPS : LIVE_OLD_FPS;
     for (int fps : {30, 24, 20, 15})
         if (fps <= requested && (supported & live_fps_flag(fps))) return fps;
     return live_valid_fps(current) ? current : 0;

@@ -52,8 +52,11 @@ size_t live_status_main_build(uint8_t *buffer, size_t capacity,
 	values[14] = status->last_encode_us_top;
 	values[15] = status->last_encode_us_bottom;
 	values[16] = status->old_model ? LIVE_OLD_MAX_RATE : LIVE_MAX_RATE;
-	values[17] =
-	    status->old_model ? live_fps_flag(LIVE_OLD_FPS) : LIVE_FPS_MASK;
+	values[17] = LIVE_FPS_MASK;
+	if (status->old_model)
+		values[17] = status->old_20fps_supported
+				 ? LIVE_OLD_FPS_MASK
+				 : live_fps_flag(LIVE_OLD_FPS);
 
 	if (status->audio_enabled) {
 		values[18] = 1;

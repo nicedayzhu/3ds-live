@@ -4,9 +4,9 @@ host=auto
 port=8001
 # New 3DS: dual screens, 30 FPS, 800000 B/s, audio on.
 # Old 3DS: 400x240 native 4-bit top screen as one gray JPEG that the
-# player displays at 400x240, 15 FPS, 600000 B/s, audio off. The Old 3DS
-# module has a single frame format: fps and audio are fixed, and
-# bytes_per_second is only a cap.
+# player displays at 400x240, 15 FPS by default, 600000 B/s, audio off.
+# Select 20 FPS explicitly in the Windows player for the experimental cadence.
+# The Old 3DS keeps the same frame format and JPEG budget in both modes.
 # Use a Windows player that supports the R28 gray stream.
 #fps=30
 #bytes_per_second=800000

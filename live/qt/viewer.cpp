@@ -388,7 +388,7 @@ class Viewer final : public QWidget {
             row("上屏 / 下屏发送", QString("%1 / %2 FPS")
                     .arg(number("device_sent_top_fps", 1), number("device_sent_bottom_fps", 1)));
             if (snapshot["native_gray_jpeg_frames"].toInteger() > 0) {
-                row("灰度上屏", "原生 JPEG · 400×240 · 目标 30 FPS");
+                row("灰度上屏", QString("原生 JPEG · 400×240 · 目标 %1 FPS").arg(number("capture_fps")));
                 row("电脑上屏收齐", number("fps_top_received", 1) + " FPS");
             } else if (snapshot["tile_gray_frames"].toInteger() > 0) {
                 const bool native = snapshot["tile_gray_native_frames"].toInteger() > 0;
@@ -1186,8 +1186,11 @@ class Viewer final : public QWidget {
         if (v.contains("fpsOptions")) {
             fps->clear();
             rate->clear();
-            for (auto n : v["fpsOptions"].toArray())
-                fps->addItem(QString::number(n.toInt()) + " FPS", n.toInt());
+            const auto speeds = v["fpsOptions"].toArray();
+            const bool oldTrial = speeds.size() == 2 && speeds.contains(15) && speeds.contains(20);
+            for (auto n : speeds)
+                fps->addItem(oldTrial && n.toInt() == 20 ? QStringLiteral("20 FPS（实验）")
+                                                         : QString::number(n.toInt()) + " FPS", n.toInt());
             for (auto n : v["rateOptions"].toArray())
                 rate->addItem(QString::number(n.toDouble() / 1e6, 'f', 2) + " MB/s", n.toInt());
             fillQuick(quickFps, fps, "fps");

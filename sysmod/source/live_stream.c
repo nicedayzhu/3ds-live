@@ -304,6 +304,10 @@ void reset_peer_config(void)
 	stream.r20.last_ack = 0;
 #ifdef LIVE_SMALL_MEMORY
 	stream.counters.top_capture.gray_jpeg_last_quality = 0;
+	stream.settings.old_20fps_supported = false;
+	if (stream.settings.old_model)
+		__atomic_store_n(&stream.settings.fps, LIVE_OLD_FPS,
+				 __ATOMIC_RELAXED);
 #endif
 	if (stream.row.enabled)
 		row_peer(false, false);
@@ -388,6 +392,7 @@ static void stream_reset(void)
 	stream.settings.quality_target = 0;
 	stream.settings.quality = 60;
 	stream.settings.spare = 0;
+	stream.settings.old_20fps_supported = false;
 	/* The gray path has exactly one panel; the pair path starts dual. */
 	stream.settings.screen_mask = stream.settings.old_model ? 1 : 3;
 	stream.runtime.payload_control = (LivePayloadControl){.percent = 100};

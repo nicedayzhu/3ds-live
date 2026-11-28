@@ -161,6 +161,13 @@ int main(void)
 	assert(live_status_main_build(packet, sizeof(packet), &status) == 76);
 	assert(get32(packet + 68) == 600000 &&
 	       get32(packet + 72) == (1u << 15));
+	status.old_20fps_supported = true;
+	assert(live_status_main_build(packet, sizeof(packet), &status) == 76);
+	assert(get32(packet + 20) == 15 &&
+	       get32(packet + 72) == ((1u << 15) | (1u << 20)));
+	status.fps = 20;
+	assert(live_status_main_build(packet, sizeof(packet), &status) == 76);
+	assert(get32(packet + 20) == 20);
 	status.audio_enabled = true;
 	assert(live_status_main_build(packet, sizeof(packet), &status) == 108);
 	assert(memcmp(packet, "R9ST", 4) == 0);

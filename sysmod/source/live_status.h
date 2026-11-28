@@ -23,6 +23,7 @@ struct live_status_main {
 	uint32_t video_rate;
 	uint32_t fps;
 	bool old_model;
+	bool old_20fps_supported;
 	uint32_t encoded_top;
 	uint32_t encoded_bottom;
 	uint32_t sent_top;

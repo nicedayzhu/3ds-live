@@ -136,13 +136,18 @@ Earlier sender formats remain readable by Qt, including single-screen `R3LP` and
 
 ### Old 3DS native grayscale JPEG (R28)
 
-The Old 3DS streams the upper panel as a single-component baseline JPEG at a fixed target of 15 FPS within 600000 B/s. Each source pixel contributes one four-bit luma sample. The receiver displays all 400 × 240 pixels at native resolution.
+The Old 3DS streams the upper panel as a single-component baseline JPEG at 15 FPS by default, with an optional 20 FPS target and a 600000 B/s cap. Each source pixel contributes one four-bit luma sample. The receiver displays all 400 × 240 pixels at native resolution.
 
 The handheld offers `R28S` in its periodic status burst; a compatible player
 answers `R28A`. Both are 12 bytes: the four-byte tag, the little-endian
 session ID and version 1. Streaming does **not** wait for the acknowledgement
 — a lost `R28A` would otherwise delay the first frame, and no fallback format
-exists. The offer only lets the player label the stream.
+exists. A player supporting the optional cadence also sends a 12-byte
+`R28A(session, 20)` when the sender advertises only 15 FPS. An updated sender
+then advertises both 15 and 20 in the normal status mask. This acknowledgement
+alone leaves the cadence at 15. An explicit 20 FPS configuration selects the
+experiment. Players with other targets request 15. A new session or peer starts
+at 15, and older senders ignore the extra acknowledgement.
 
 `R28P` data and `R28F` parity use the **36-byte** split media header: session,
 sequence, capture timestamp in µs, upper-panel size, lower-panel size (always

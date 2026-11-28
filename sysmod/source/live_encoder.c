@@ -290,12 +290,17 @@ void live_stream_configure(u32 hz, u32 bps, bool fec, unsigned targetQ)
 {
 	/*
 	 * Old 3DS has one fixed frame shape: the gray encoder owns the rate
-	 * target and adapts JPEG quality itself. A receiver request may still
-	 * lower the cap, and live_limit_old_model() clamps it.
+	 * target and adapts JPEG quality itself. Receiver requests can change
+	 * cadence and the rate cap without changing JPEG quality.
 	 */
 	if (stream.settings.old_model) {
-		live_limit_old_model(&hz, &bps);
-		if (bps != stream.settings.rate) {
+		live_limit_old_model(&hz, &bps,
+				     stream.settings.old_20fps_supported);
+		if (hz != stream.settings.fps || bps != stream.settings.rate) {
+			/* Both cadences carry identical self-contained JPEGs.
+			 */
+			__atomic_store_n(&stream.settings.fps, hz,
+					 __ATOMIC_RELAXED);
 			stream.settings.rate = bps;
 			stream.counters.config_changes++;
 		}

@@ -19,6 +19,7 @@ struct capture {
 	unsigned pacing_calls;
 	unsigned ack_r20;
 	uint64_t gray_at;
+	bool gray_20fps;
 	unsigned repair_peer;
 	unsigned repair_requests;
 	unsigned row_flags;
@@ -64,8 +65,9 @@ static void on_r20(uint64_t now)
 	c->ack_r20++;
 }
 
-static void on_gray(uint64_t now)
+static void on_gray(bool supports_20fps, uint64_t now)
 {
+	ctx->gray_20fps = supports_20fps;
 	ctx->gray_at = now;
 }
 
@@ -217,7 +219,11 @@ static void test_rows_repair_and_feedback(void)
 				    &ops));
 	assert(live_control_handle(offer, sizeof offer, now + 1, 3, true, 60,
 				   &ops));
-	assert(c.gray_at == now + 1);
+	assert(c.gray_at == now + 1 && !c.gray_20fps);
+	put32(offer + 8, 20);
+	assert(live_control_handle(offer, sizeof offer, now + 1, 3, true, 60,
+				   &ops));
+	assert(c.gray_20fps);
 	memcpy(offer, "R31A", 4);
 	assert(!live_control_handle(offer, sizeof offer, now + 2, 3, true, 60,
 				    &ops));

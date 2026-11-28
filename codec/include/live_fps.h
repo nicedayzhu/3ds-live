@@ -2,7 +2,11 @@
 #define LIVE_FPS_H
 #include <stdint.h>
 
-#define LIVE_FPS_MASK ((1u << 15) | (1u << 20) | (1u << 24) | (1u << 30))
+#define LIVE_OLD_FPS 15u
+#define LIVE_OLD_EXPERIMENTAL_FPS 20u
+#define LIVE_OLD_FPS_MASK                                                      \
+	((1u << LIVE_OLD_FPS) | (1u << LIVE_OLD_EXPERIMENTAL_FPS))
+#define LIVE_FPS_MASK (LIVE_OLD_FPS_MASK | (1u << 24) | (1u << 30))
 static inline uint32_t live_fps_flag(uint32_t fps)
 {
 	switch (fps) {

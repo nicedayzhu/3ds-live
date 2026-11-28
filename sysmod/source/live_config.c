@@ -79,9 +79,10 @@ static void parse_line(struct live_config *cfg, char *line)
 		cfg->combined_fec = !strcmp(value, "on");
 }
 
-void live_limit_old_model(uint32_t *fps, uint32_t *rate)
+void live_limit_old_model(uint32_t *fps, uint32_t *rate, bool allow_20fps)
 {
-	*fps = LIVE_OLD_FPS;
+	if (!allow_20fps || *fps != LIVE_OLD_EXPERIMENTAL_FPS)
+		*fps = LIVE_OLD_FPS;
 	if (*rate > LIVE_OLD_MAX_RATE)
 		*rate = LIVE_OLD_MAX_RATE;
 }
@@ -99,7 +100,7 @@ void live_config_defaults(struct live_config *cfg, bool old_model)
 	cfg->fps = 30;
 	cfg->rate = 800000;
 	if (old_model)
-		live_limit_old_model(&cfg->fps, &cfg->rate);
+		live_limit_old_model(&cfg->fps, &cfg->rate, false);
 	cfg->port = 8001;
 	cfg->automatic_host = true;
 	snprintf(cfg->host, sizeof(cfg->host), "auto");
@@ -126,7 +127,7 @@ bool live_config_load(struct live_config *cfg, const char *path, bool old_model)
 
 	cfg->automatic_host = !strcmp(cfg->host, "auto");
 	if (old_model && live_config_valid(cfg))
-		live_limit_old_model(&cfg->fps, &cfg->rate);
+		live_limit_old_model(&cfg->fps, &cfg->rate, false);
 	return true;
 }
 

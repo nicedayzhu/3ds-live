@@ -69,10 +69,11 @@ struct stream_settings {
 	/*
 	 * Old 3DS runs one capture worker on core 1 instead of the New 3DS
 	 * encoder pair. It streams the native 400x240 top screen as a
-	 * single-component JPEG at 15 FPS, so every pair-shaped setting
+	 * single-component JPEG at 15 or 20 FPS, so every pair-shaped setting
 	 * (dual panels, row reuse, R20, repair, audio) is forced off.
 	 */
 	bool old_model;
+	bool old_20fps_supported;
 	bool enabled;
 	bool compact_jpeg;
 	bool audio_enabled;

@@ -221,6 +221,7 @@ void Receiver::run() {
     qint64 bytes = 0, lastBytes = 0, tick = clockUs(), lastConfig = 0, changed = tick, lastVideo = 0,
            maxGap = 0, intervalPairGap = 0, intervalTopGap = 0, lastSeen = 0;
     constexpr int allFps = LIVE_FPS_MASK;
+    int mask = allFps;
     std::optional<qint64> baseline;
     int lagMs = 0, severeIntervals = 0, pressureIntervals = 0;
     int cleanIntervals = 0, rateBeforeProbe = 0;
@@ -297,6 +298,10 @@ void Receiver::run() {
     auto replyEnabled = [&](const char *tag, qint64 &sentAt) {
         sentAt = clockUs();
         socket.writeDatagram(message(tag, {*current, 1}), peer, remote);
+        // Older senders accept only the original ACK. Ask newer R28 senders
+        // to advertise the optional cadence without changing the active FPS.
+        if (qstrcmp(tag, "R28A") == 0 && mask == int(live_fps_flag(LIVE_OLD_FPS)))
+            socket.writeDatagram(message(tag, {*current, LIVE_OLD_EXPERIMENTAL_FPS}), peer, remote);
     };
     // Seed the handheld's monotonic feedback baseline, then confirm the first
     // actual completed frame without waiting for the 1 Hz statistics report.
@@ -451,7 +456,7 @@ void Receiver::run() {
     // The sender keeps its last command sequence across PC restarts. The older
     // receiver also seeds this counter from the Windows monotonic clock.
     quint32 request = quint32(clockUs() / 1000);
-    int hz = 0, cap = 0, deviceMax = 2000000, mask = allFps, effective = config.rate, stable = 0;
+    int hz = 0, cap = 0, deviceMax = 2000000, effective = config.rate, stable = 0;
     Counts before, sessionBase;
     QJsonObject device, captureStats;
     std::optional<quint32> captureSampleMs;

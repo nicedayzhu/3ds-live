@@ -436,6 +436,7 @@ static int checkTopTiles(int argc, char **argv) {
     send(live::message("R7ST", {44,10,500000,500000,15,0,0,0,0,0,0,0,1,1,100,100,500000,1u<<15}));
     send(live::message("R28S", {44,1}));
     if (!QTest::qWaitFor([&] { return haveAck(handheld, live::message("R28A",{44,1})); }, 1000)) return 33;
+    if (!QTest::qWaitFor([&] { return haveAck(handheld, live::message("R28A",{44,20})); }, 1000)) return 51;
     QImage stripes(400, 240, QImage::Format_Grayscale8);
     for (int y = 0; y < stripes.height(); ++y) {
         auto *line = stripes.scanLine(y);

@@ -192,16 +192,18 @@ static void control_feedback(u32 sent, u32 transit, u64 now)
 
 #ifdef LIVE_SMALL_MEMORY
 /*
- * Old 3DS has one frame format, so the R28A acknowledgement only proves the
- * receiver understands it. Streaming does not depend on it: a dropped ack
- * would otherwise delay the first frame or force a fallback that no longer
- * exists. Keeping the handler lets the player refresh the pairing.
+ * The ordinary R28A refreshes the peer. The optional cadence capability
+ * changes the advertised mask only. A separate configuration selects 20 FPS.
  */
-static void control_gray(u64 now)
+static void control_gray(bool supports_20fps, u64 now)
 {
 	if (!stream.settings.old_model)
 		return;
 	peer_activity(now);
+	if (supports_20fps && !stream.settings.old_20fps_supported) {
+		stream.settings.old_20fps_supported = true;
+		stream.runtime.last_status_tick = 0;
+	}
 }
 #endif
 
@@ -263,6 +265,7 @@ static void send_status_burst(u64 *due)
 					     stream.settings.audio_enabled),
 	    .fps = stream.settings.fps,
 	    .old_model = stream.settings.old_model,
+	    .old_20fps_supported = stream.settings.old_20fps_supported,
 	    .encoded_top = live_encoded_frames(0),
 	    .encoded_bottom = live_encoded_frames(1),
 	    .sent_top = stream.counters.frames[0],

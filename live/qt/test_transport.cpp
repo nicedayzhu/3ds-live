@@ -21,6 +21,10 @@ static void lowRateRecovery() {
         require(supportedCaptureFps(selected, allFps, 30) == selected, "Ignored supported capture FPS");
     require(supportedCaptureFps(24, (1 << 20) | (1 << 30), 30) == 20, "Requested unsupported 24 FPS");
     require(supportedCaptureFps(15, (1 << 24) | (1 << 30), 24) == 24, "Lost legacy sender cadence");
+    constexpr int oldTrial = (1 << 15) | (1 << 20);
+    for (int requested : {15, 24, 30})
+        require(supportedCaptureFps(requested, oldTrial, 20) == 15, "Implicit Old 3DS experiment");
+    require(supportedCaptureFps(20, oldTrial, 15) == 20, "Cannot select Old 3DS experiment");
     RecoveryCadence recovery;
     qint64 tick = 1000000;
     auto sample = [&](int frames, int fps = 15, int rate = 400000, int duration = 1001000) {

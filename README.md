@@ -18,7 +18,7 @@
 
 ## 第一次投屏
 
-需要已启用 Luma3DS 外部系统模块的掌机，以及一台 **Windows x64** 电脑。New 3DS、New 3DS XL 和 New 2DS XL 默认双屏 30 FPS 并开启声音。Old 3DS、Old 3DS XL 和 2DS 只传上屏灰度画面：掌机按上屏原生 400×240 采集，每像素保留 4 位亮度，固定目标 15 FPS，带宽上限 0.60 MB/s，关闭声音。掌机连 Wi-Fi，电脑可以用网线或 Wi-Fi 接入同一路由器。
+需要已启用 Luma3DS 外部系统模块的掌机，以及一台 **Windows x64** 电脑。New 3DS、New 3DS XL 和 New 2DS XL 默认双屏 30 FPS 并开启声音。Old 3DS、Old 3DS XL 和 2DS 只传上屏灰度画面：掌机按上屏原生 400×240 采集，每像素保留 4 位亮度，默认 15 FPS，可在新版 Windows 播放器中选择 20 FPS 实验档，带宽上限 0.60 MB/s，关闭声音。掌机连 Wi-Fi，电脑可以用网线或 Wi-Fi 接入同一路由器。
 
 1. **电脑上打开播放器。** 完整解压发布包，双击 `Windows/3DS-Live.exe`。
 2. **掌机上打开 3DS Live。** 使用 Homebrew Launcher 时复制包内 `SD/3ds/` 下的程序；想从 HOME 菜单打开则安装 `3ds-live.cia`。两种方式都已内置直播模块。

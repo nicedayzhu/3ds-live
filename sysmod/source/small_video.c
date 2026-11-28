@@ -304,7 +304,7 @@ static void encode_job(const struct gray_job *job, const u8 *pixels)
 	stream.counters.pairs++;
 	/*
 	 * Hold the average frame near LIVE_GRAY_JPEG_TARGET_BYTES so the
-	 * sender keeps its 15 Hz cadence with room for parity and headers.
+	 * per-frame detail stays the same at both cadences.
 	 * A hard ceiling is unnecessary: the encoder never exceeds
 	 * LIVE_GRAY_JPEG_MAX_BYTES.
 	 */
