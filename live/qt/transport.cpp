@@ -3,6 +3,7 @@
 #include "live_gray.h"
 #include "live_gray_fast.h"
 #include "live_jpeg.h"
+#include "live_pair.h"
 #include <QtEndian>
 #include <algorithm>
 #include <chrono>
@@ -301,10 +302,11 @@ Pair Assembler::complete(Pair pair) {
     if (onComplete) onComplete(pair);
     return pair;
 }
-void Assembler::Fragments::add(int size, int i, int stripes, bool fec, QByteArrayView payload, Counts &c) {
+void Assembler::Fragments::add(int size, int i, int stripes, bool fec, QByteArrayView payload, Counts &c, int width) {
     if (!total) {
         total = size;
-        data.resize((size + Chunk - 1) / Chunk);
+        chunk = width;
+        data.resize((size + chunk - 1) / chunk);
     }
     if (total != size) {
         ++c.invalid;
@@ -335,7 +337,7 @@ void Assembler::Fragments::add(int size, int i, int stripes, bool fec, QByteArra
         for (int k = 0; k < data[j].size(); ++k)
             dst[k] ^= src[k];
     }
-    recovered.truncate(std::min(Chunk, total - missing * Chunk));
+    recovered.truncate(std::min(chunk, total - missing * chunk));
     data[missing] = std::move(recovered);
     ++count;
     ++c.repaired;
@@ -349,13 +351,13 @@ QByteArray Assembler::Fragments::join() const {
 }
 QByteArray Assembler::Fragments::range(int begin, int size) const {
     if (size <= 0 || begin + size > total) return {};
-    const int first = begin / Chunk, last = (begin + size - 1) / Chunk;
+    const int first = begin / chunk, last = (begin + size - 1) / chunk;
     for (int i = first; i <= last; ++i)
         if (data[i].isEmpty()) return {};
     QByteArray result(size, Qt::Uninitialized);
     for (int i = first; i <= last; ++i) {
-        const int lo = std::max(0, begin - i*Chunk), hi = std::min(Chunk, begin+size-i*Chunk);
-        auto *dst = result.data() + (i*Chunk + lo - begin);
+        const int lo = std::max(0, begin - i*chunk), hi = std::min(chunk, begin+size-i*chunk);
+        auto *dst = result.data() + (i*chunk + lo - begin);
         memcpy(dst, data[i].constData() + lo, hi - lo);
     }
     return result;
@@ -462,7 +464,7 @@ static bool grayPanelSize(int height, int width) {
 }
 // Check the declared geometry and channel count before handing an R28 frame to
 // the JPEG decoder. Other JPEG transports can legitimately carry half-size RGB.
-static bool nativeGrayJpeg(QByteArrayView jpeg) {
+static bool nativeGrayJpeg(QByteArrayView jpeg, bool fullPanel) {
     if (!jpeg.startsWith("\xff\xd8") || !jpeg.endsWith("\xff\xd9")) return false;
     for (qsizetype pos = 2; pos + 4 <= jpeg.size();) {
         if (uchar(jpeg[pos++]) != 0xff) return false;
@@ -472,10 +474,11 @@ static bool nativeGrayJpeg(QByteArrayView jpeg) {
         const auto *segment = jpeg.data() + pos;
         const auto len = qFromBigEndian<quint16>(segment);
         if (len < 2 || len > jpeg.size() - pos) return false;
-        if (marker == 0xc0)
-            return len == 11 && segment[2] == 8 && segment[7] == 1 &&
-                   grayPanelSize(qFromBigEndian<quint16>(segment + 3),
-                                 qFromBigEndian<quint16>(segment + 5));
+        if (marker == 0xc0) {
+            if (len != 11 || segment[2] != 8 || segment[7] != 1) return false;
+            const auto height = qFromBigEndian<quint16>(segment + 3), width = qFromBigEndian<quint16>(segment + 5);
+            return fullPanel ? height == 240 && width == 400 : grayPanelSize(height, width);
+        }
         if (marker != 0xdb && marker != 0xc4 && marker != 0xdd && marker != 0xfe &&
             (marker < 0xe0 || marker > 0xef)) return false;
         pos += len;
@@ -493,14 +496,16 @@ std::optional<Pair> Assembler::feed(QByteArrayView b, qint64 now) {
         return bad();
     const auto magic = b.first(4);
     const bool retry = magic == "R19P";
+    const bool wide = magic == "R28W" || magic == "R28Y";
     const auto gray = magic == "R32P" || magic == "R32F" ? GrayFormat::Fast
                     : magic == "R31P" || magic == "R31F" ? GrayFormat::Mid
+                    : wide ? GrayFormat::WideJpeg
                     : magic == "R28P" || magic == "R28F" ? GrayFormat::NativeJpeg
                     : magic == "R27P" || magic == "R27F" ? GrayFormat::NativeTile
                     : magic == "R26P" || magic == "R26F" ? GrayFormat::SmoothTile : GrayFormat::None;
     bool split = gray != GrayFormat::None || magic == "R15P" || magic == "R15F";
     bool old = magic == "R3LP", shared = split || retry || magic == "R10P" || magic == "R10F",
-         fec = magic == "R10F" || magic == "R15F" || magic == "R26F" || magic == "R27F" || magic == "R28F" || magic == "R31F" || magic == "R32F" || magic == "R3F2";
+         fec = magic == "R10F" || magic == "R15F" || magic == "R26F" || magic == "R27F" || magic == "R28F" || magic == "R28Y" || magic == "R31F" || magic == "R32F" || magic == "R3F2";
     if (!old && !shared && magic != "R3P2" && magic != "R3F2")
         return bad();
     auto sn = word(b, 0), seq = word(b, 1), pts = word(b, 2), a = word(b, 3), z = word(b, 4), off = word(b, 5),
@@ -512,19 +517,22 @@ std::optional<Pair> Assembler::feed(QByteArrayView b, qint64 now) {
     const auto bottomPts = split ? std::optional<quint32>(word(b, 7)) : std::nullopt;
     if ((split && !z && *bottomPts) || (gray != GrayFormat::None && z) ||
         ((gray == GrayFormat::Mid || gray == GrayFormat::Fast) && (a > LIVE_GRAY_MID_MAX_BYTES || hz != 30)) ||
+        (wide && (a > LIVE_GRAY_JPEG_MAX_BYTES || (hz != 15 && hz != 20))) ||
         (gray == GrayFormat::NativeJpeg && (a > LIVE_GRAY_JPEG_MAX_BYTES || (hz != 15 && hz != 20 && hz != 30))) ||
         (gray == GrayFormat::NativeTile && (a != LIVE_GRAY_NATIVE_BYTES || hz != 20)) ||
         (gray == GrayFormat::SmoothTile && (a != LIVE_GRAY_TOP_BYTES || hz != 30))) return bad();
-    int stripes = shared && gray == GrayFormat::None ? 4 : 2, size = int(shared ? a + z : z), n = (size + Chunk - 1) / Chunk;
+    const int chunk = wide ? int(LIVE_GRAY_WIDE_CHUNK) : Chunk;
+    int stripes = shared && gray == GrayFormat::None ? 4 : 2, size = int(shared ? a + z : z), n = (size + chunk - 1) / chunk;
     quint32 index = (!fec && !shared) ? off / Chunk : off;
     auto payload = b.sliced(split ? 36 : 32);
-    if (fec ? (index >= quint32(stripes) || payload.size() != Chunk)
-            : (index >= quint32(n) || (!shared && off % Chunk) ||
-               payload.size() != std::min(Chunk, size - int(index) * Chunk)))
-        return bad();
+    const int limit = fec ? (wide ? std::min(n, stripes) : stripes) : n;
+    if (index >= quint32(limit) || (!fec && !shared && off % Chunk) ||
+        payload.size() != (fec ? chunk : std::min(chunk, size - int(index) * chunk))) return bad();
     if (split && !z) {
         if (fec) ++counts.topParityDatagrams;
         else ++counts.topDataDatagrams;
+        if (wide) ++counts.grayWideDatagrams;
+        else if (gray == GrayFormat::NativeJpeg) ++counts.grayPlainDatagrams;
     }
     if (old) {
         int sc = int(a);
@@ -631,7 +639,7 @@ std::optional<Pair> Assembler::feed(QByteArrayView b, qint64 now) {
                 if (fragments.data[i].isEmpty()) { topStripeHole = i; break; }
         }
     }
-    s[shared ? 0 : int(a)].add(size, int(index), stripes, fec, payload, counts);
+    s[shared ? 0 : int(a)].add(size, int(index), stripes, fec, payload, counts, chunk);
     if (topStripeHole >= 0 && !fragments.data[topStripeHole].isEmpty()) it->repairedTopData = true;
     if (it->repairUntil > now &&
         std::all_of(it->requestedFragments.cbegin(), it->requestedFragments.cend(),
@@ -655,7 +663,7 @@ std::optional<Pair> Assembler::finish(quint32 seq, qint64 now) {
     const bool shared = it->combined, split = bottomPts.has_value();
     auto &s = it->screens;
     Pair update{sn, seq, pts, {}, int(hz), {}, bottomPts};
-    update.nativeGrayJpeg = it->gray == GrayFormat::NativeJpeg;
+    update.nativeGrayJpeg = it->gray == GrayFormat::NativeJpeg || it->gray == GrayFormat::WideJpeg;
     for (int i = 0; i < 2; ++i) {
         if (it->unusable[i] || !it->ready[i].isEmpty()) continue;
         QByteArray panel;
@@ -685,7 +693,7 @@ std::optional<Pair> Assembler::finish(quint32 seq, qint64 now) {
             it->unusable[i] = true;
             continue;
         }
-        if ((it->gray == GrayFormat::NativeJpeg && !nativeGrayJpeg(panel)) ||
+        if ((update.nativeGrayJpeg && !nativeGrayJpeg(panel, it->gray == GrayFormat::WideJpeg)) ||
             (it->gray == GrayFormat::SmoothTile && !panel.startsWith("LTG1")) ||
             (it->gray == GrayFormat::NativeTile && !panel.startsWith("LTG2"))) {
             ++counts.invalid;
@@ -729,7 +737,7 @@ std::optional<Pair> Assembler::finish(quint32 seq, qint64 now) {
         if (onReference) onReference(seq);
     }
     Pair slot{sn, seq, pts, it->ready, int(hz), {}, bottomPts};
-    slot.nativeGrayJpeg = it->gray == GrayFormat::NativeJpeg;
+    slot.nativeGrayJpeg = it->gray == GrayFormat::NativeJpeg || it->gray == GrayFormat::WideJpeg;
     ++counts.complete;
     if (split && !z) {
         // A scheduled upper-only slot must not retire an older lower screen still in flight.

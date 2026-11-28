@@ -43,6 +43,9 @@ struct live_net {
 	bool media_ready;
 	uint32_t local_address;
 	uint32_t local_mask;
+#ifdef LIVE_SMALL_MEMORY
+	uint32_t local_mtu;
+#endif
 	LiveDiscovery discovery;
 	uint64_t last_probe_tick;
 	uint64_t last_peer_control;

@@ -80,9 +80,10 @@ bool live_control_handle(const uint8_t *msg, int size, uint64_t now,
 
 	if (size == 12 && is_tag(msg, size, "R28A")) {
 		uint32_t value = get32(msg + 8);
-		if ((value == 1 || value == LIVE_OLD_EXPERIMENTAL_FPS) &&
+		if ((value == 1 || value == LIVE_GRAY_WIDE_CAPABILITY ||
+		     value == LIVE_OLD_EXPERIMENTAL_FPS) &&
 		    ops->ack_gray)
-			ops->ack_gray(value == LIVE_OLD_EXPERIMENTAL_FPS, now);
+			ops->ack_gray(value, now);
 		return true;
 	}
 	if (size == 12 && is_tag(msg, size, "R20A")) {

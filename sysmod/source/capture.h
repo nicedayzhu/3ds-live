@@ -10,6 +10,8 @@ bool capture_start(bool old_model);
 void capture_poll(void);
 #ifdef LIVE_SMALL_MEMORY
 u64 capture_top_sleep_ns(void);
+void capture_start_vram_worker(void);
+void capture_note_status_update(void);
 /* Reader for the native top screen: 400x240 four-bit luma, 120 bytes an LCD
  * column. FCRAM framebuffers are copied by DMA, mapped VRAM is read in
  * place. Both start right after a display flip so the read stays inside one

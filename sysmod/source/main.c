@@ -310,6 +310,9 @@ static void status_main(void *unused)
 		}
 #endif
 		update_status(next.state, next.result, next.light);
+#ifdef LIVE_SMALL_MEMORY
+		capture_note_status_update();
+#endif
 		live_flush_network_report(stopping);
 		if (stopping)
 			return;
@@ -407,7 +410,7 @@ static void stop_status_worker(void)
 	statusWorker = NULL;
 }
 
-static Result start_stream(bool resume)
+static Result prepare_stream(bool resume)
 {
 	reportFailed = false;
 	publish_status(MODULE_STARTING, 0, LED_STATE_WAITING);
@@ -418,10 +421,6 @@ static Result start_stream(bool resume)
 		if (capture_start(oldModel)) {
 			if (!oldModel)
 				live_timing_prepare(allocate_timing);
-			/* Reserve the capture, encode and socket threads first.
-			 * If the optional worker cannot start, publish_status
-			 * runs synchronously. */
-			start_status_worker();
 			return 0;
 		}
 		capture_stop();
@@ -431,6 +430,33 @@ static Result start_stream(bool resume)
 	live_flush_network_report(true);
 	release_arenas();
 	return rc;
+}
+
+static Result start_stream(bool resume)
+{
+#ifdef LIVE_SMALL_MEMORY
+	hotkey_watch_slow_begin();
+#endif
+	Result rc = prepare_stream(resume);
+#ifdef LIVE_SMALL_MEMORY
+	/* The sampler and status worker both need a stack and thread-local
+	 * storage. Return the temporary allocation before starting status. */
+	hotkey_watch_slow_end();
+#endif
+	if (R_FAILED(rc))
+		return rc;
+	start_status_worker();
+#ifdef LIVE_SMALL_MEMORY
+	/* A paired main loop must never run synchronous SD or PTM work. */
+	if (!statusWorker) {
+		live_request_stop();
+		finalize_stream();
+		live_flush_network_report(true);
+		return -9;
+	}
+	capture_start_vram_worker();
+#endif
+	return 0;
 }
 
 static int clockBefore = -1;
@@ -478,7 +504,6 @@ static void stop_stream(void)
 #ifdef LIVE_SMALL_MEMORY
 	if (statusWorker) {
 		__atomic_store_n(&statusFinalizing, true, __ATOMIC_RELEASE);
-		apply_indicator(MODULE_STOPPING, LED_STATE_OFF);
 		LightEvent_Signal(&statusWake);
 		return;
 	}
@@ -650,9 +675,6 @@ int main(void)
 			const bool change = toggle || resume;
 #endif
 			if (change) {
-#ifdef LIVE_SMALL_MEMORY
-				hotkey_watch_slow_begin();
-#endif
 				if (running) {
 					stop_stream();
 					running = false;
@@ -667,9 +689,6 @@ int main(void)
 						idleLight = LED_STATE_ERROR;
 				}
 				resume = false;
-#ifdef LIVE_SMALL_MEMORY
-				hotkey_watch_slow_end();
-#endif
 			}
 			if (running) {
 				const bool peer = live_peer_ready();

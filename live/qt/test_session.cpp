@@ -455,7 +455,7 @@ static int checkTopTiles(int argc, char **argv) {
     for (int i = 0; i < 2; ++i) {
         uint8_t scratch[LIVE_CHUNK];
         const auto *part = live_top_parity(reinterpret_cast<const uint8_t *>(payload.constData()),
-                                           payload.size(), i, 2, scratch);
+                                           payload.size(), i, 2, LIVE_CHUNK, scratch);
         grayPacket("R28F", 1, i, QByteArray(reinterpret_cast<const char *>(part), live::Chunk));
     }
     if (!QTest::qWaitFor([&] {
@@ -505,7 +505,7 @@ static int checkTopTiles(int argc, char **argv) {
     const auto invalidBefore = receiver.stats()["invalid"].toInt();
     uint8_t repair[LIVE_CHUNK];
     const auto *stripe = live_top_parity(reinterpret_cast<const uint8_t *>(payload.constData()),
-                                         payload.size(), 0, 2, repair);
+                                         payload.size(), 0, 2, LIVE_CHUNK, repair);
     grayPacket("R31F", 5, 0, QByteArray(reinterpret_cast<const char *>(stripe), live::Chunk));
     payload = QByteArray("LG4Z") + QByteArray(16, char(0xff));
     grayPacket("R31P", 6, 0, payload);
@@ -543,6 +543,90 @@ static int checkTopTiles(int argc, char **argv) {
                s["top_received"].toInt() == 5 && s["invalid"].toInt() >= invalidBefore + 3;
     }, 2000)) { qWarning() << receiver.stats(); return 45; }
     return 0;
+}
+
+static int checkWideGray(int argc, char **argv, bool disabled) {
+    QCoreApplication app(argc, argv);
+    if (disabled) qputenv("LIVE_GRAY_NO_WIDE", "1");
+    else qunsetenv("LIVE_GRAY_NO_WIDE");
+    const QHostAddress local(QHostAddress::LocalHost);
+    QUdpSocket handheld, other;
+    if (!handheld.bind(local, 0) || !other.bind(local, 0)) return 1;
+    live::Timeline timeline(15);
+    live::Pipeline pipeline(timeline, {}, 1, "off", "off");
+    live::Receiver receiver(timeline, pipeline, local, 0, 15, 500000, 0, 0, false);
+    if (!QTest::qWaitFor([&] { return receiver.stats()["udp_port"].toInt() > 0; }, 1500)) return 2;
+    const auto port = quint16(receiver.stats()["udp_port"].toInt());
+    auto send = [&](const QByteArray &b) { handheld.writeDatagram(b, local, port); };
+    bool offeredOldWidth = false;
+    auto haveAck = [&](quint32 value) {
+        const auto ack = live::message("R28A", {44, value});
+        while (handheld.hasPendingDatagrams()) {
+            const auto data = handheld.receiveDatagram().data();
+            if (data == live::message("R28A", {44,4})) offeredOldWidth = true;
+            if (data == ack) return true;
+        }
+        return false;
+    };
+    QImage image(400, 240, QImage::Format_Grayscale8);
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            image.scanLine(y)[x] = uchar(((x / 16 + y / 8) & 1) * 255);
+    QByteArray jpeg;
+    QBuffer buffer(&jpeg);
+    if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "JPEG", 55) || jpeg.size() <= live::Chunk) return 3;
+    auto packet = [&](const char *tag, quint32 seq, quint32 index, const QByteArray &payload) {
+        return live::message(tag, {44, seq, seq * 66667, quint32(jpeg.size()), 0, index, 15, 0}) + payload;
+    };
+    const int plainCount = (jpeg.size() + live::Chunk - 1) / live::Chunk;
+    auto sendPlain = [&](quint32 seq, int first) {
+        for (int i = first; i < plainCount; ++i)
+            send(packet("R28P", seq, i, jpeg.mid(i * live::Chunk, live::Chunk)));
+    };
+    const int width = LIVE_GRAY_WIDE_CHUNK;
+    const int wideCount = (jpeg.size() + width - 1) / width;
+    auto sendWide = [&](quint32 seq) {
+        // Use the sender's parity in place of the first data shard.
+        uint8_t scratch[LIVE_GRAY_WIDE_CHUNK];
+        const auto *stripe = live_top_parity(reinterpret_cast<const uint8_t *>(jpeg.constData()), jpeg.size(),
+                                             0, 2, width, scratch);
+        for (int i = 1; i < wideCount; ++i)
+            send(packet("R28W", seq, i, jpeg.mid(i * width, width)));
+        send(packet("R28Y", seq, 0, QByteArray(reinterpret_cast<const char *>(stripe), width)));
+    };
+    send(live::message("R7ST", {44,10,500000,500000,15,0,0,0,0,0,0,0,1,1,100,100,500000,1u<<15}));
+    send(live::message("R28S", {44,1}));
+    if (!QTest::qWaitFor([&] { return haveAck(1); }, 600)) return 4;
+    sendWide(1);
+    send(packet("R28P", 1, 0, jpeg.left(live::Chunk)));
+    QTest::qWait(50);
+    if (haveAck(LIVE_GRAY_WIDE_CAPABILITY)) return 5;
+    sendPlain(1, 1);
+    auto statsMatch = [&](int frames, int wide, int plain) {
+        const auto s = receiver.stats();
+        return s["native_gray_jpeg_frames"].toInt() == frames && s["native_gray_wide_datagrams"].toInt() == wide &&
+               s["native_gray_plain_datagrams"].toInt() == plain && s["native_gray_wide_allowed"].toBool() == !disabled;
+    };
+    if (disabled) {
+        sendWide(2);
+        return QTest::qWaitFor([&] { return statsMatch(1, 0, plainCount); }, 2000) &&
+               !haveAck(LIVE_GRAY_WIDE_CAPABILITY) && !offeredOldWidth ? 0 : 6;
+    }
+    if (!QTest::qWaitFor([&] { return haveAck(LIVE_GRAY_WIDE_CAPABILITY); }, 600)) return 7;
+    QTest::qWait(1050);
+    other.writeDatagram(packet("R28W", 2, 0, jpeg.left(width)), local, port);
+    send(packet("R28W", 2, 0, QByteArray(width + 1, 0)));
+    QTest::qWait(40);
+    if (haveAck(LIVE_GRAY_WIDE_CAPABILITY)) return 8;
+    sendWide(2);
+    if (!QTest::qWaitFor([&] { return haveAck(LIVE_GRAY_WIDE_CAPABILITY); }, 600) ||
+        !QTest::qWaitFor([&] { return statsMatch(2, wideCount, plainCount); }, 2000)) return 9;
+    QTest::qWait(5100);
+    sendWide(3);
+    sendPlain(4, 0);
+    return QTest::qWaitFor([&] { return haveAck(LIVE_GRAY_WIDE_CAPABILITY); }, 600) &&
+           QTest::qWaitFor([&] { return statsMatch(3, wideCount, 2 * plainCount); }, 2000) &&
+           !haveAck(4) && !offeredOldWidth ? 0 : 10;
 }
 
 static int checkStreamStop(int argc, char **argv) {
@@ -1498,6 +1582,10 @@ int main(int testArgc, char **testArgv) {
         return checkPresetUpdates(testArgc, testArgv);
     if (testArgc == 2 && QByteArray(testArgv[1]) == "--receiver-top-tiles")
         return checkTopTiles(testArgc, testArgv);
+    if (testArgc == 2 && QByteArray(testArgv[1]) == "--receiver-wide-gray")
+        return checkWideGray(testArgc, testArgv, false);
+    if (testArgc == 2 && QByteArray(testArgv[1]) == "--receiver-plain-gray")
+        return checkWideGray(testArgc, testArgv, true);
     if (testArgc == 2 && QByteArray(testArgv[1]) == "--receiver-stop")
         return checkStreamStop(testArgc, testArgv);
     if (testArgc == 2 && QByteArray(testArgv[1]) == "--receiver-legacy-fps")

@@ -195,12 +195,15 @@ static void control_feedback(u32 sent, u32 transit, u64 now)
  * The ordinary R28A refreshes the peer. The optional cadence capability
  * changes the advertised mask only. A separate configuration selects 20 FPS.
  */
-static void control_gray(bool supports_20fps, u64 now)
+static void control_gray(uint32_t value, u64 now)
 {
 	if (!stream.settings.old_model)
 		return;
 	peer_activity(now);
-	if (supports_20fps && !stream.settings.old_20fps_supported) {
+	if (value == LIVE_GRAY_WIDE_CAPABILITY)
+		stream.gray_wide_ack = now;
+	if (value == LIVE_OLD_EXPERIMENTAL_FPS &&
+	    !stream.settings.old_20fps_supported) {
 		stream.settings.old_20fps_supported = true;
 		stream.runtime.last_status_tick = 0;
 	}

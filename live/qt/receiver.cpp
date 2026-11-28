@@ -258,7 +258,8 @@ void Receiver::run() {
     };
     qint64 lastTileAdvert = 0, lastTileReply = 0;
     const char *grayAck = nullptr;
-    qint64 lastGrayReply = 0;
+    const bool allowGrayWide = qgetenv("LIVE_GRAY_NO_WIDE") != "1";
+    qint64 lastGrayReply = 0, lastGrayFrame = 0, lastWideRequest = 0;
     qint64 lastHalfJpegReply = 0, lastRowReply = 0, lastRepairReply = 0, lastDictionaryReply = 0;
     auto clearCapabilities = [&] {
         splitSupported = splitActive = false;
@@ -275,7 +276,7 @@ void Receiver::run() {
         lastPacingStatusUs = lastTimingUs = 0;
         lastTileAdvert = lastTileReply = 0;
         grayAck = nullptr;
-        lastGrayReply = 0;
+        lastGrayReply = lastGrayFrame = lastWideRequest = 0;
         lastHalfJpegReply = lastRowReply = lastRepairReply = lastDictionaryReply = 0;
         recovery = {};
         assembler.reset();
@@ -295,6 +296,12 @@ void Receiver::run() {
             socket.writeDatagram(message("R17A", {*current, reference ? 1u : 0u, reference.value_or(0)}), peer, remote);
         }
     };
+    auto requestWide = [&](qint64 now) {
+        if (!allowGrayWide || lastGrayFrame <= lastWideRequest || now - lastGrayFrame >= 1000000 ||
+            (lastWideRequest && now - lastWideRequest < 1000000)) return;
+        const auto ack = message("R28A", {*current, LIVE_GRAY_WIDE_CAPABILITY});
+        if (socket.writeDatagram(ack, peer, remote) == ack.size()) lastWideRequest = now;
+    };
     auto replyEnabled = [&](const char *tag, qint64 &sentAt) {
         sentAt = clockUs();
         socket.writeDatagram(message(tag, {*current, 1}), peer, remote);
@@ -302,6 +309,7 @@ void Receiver::run() {
         // to advertise the optional cadence without changing the active FPS.
         if (qstrcmp(tag, "R28A") == 0 && mask == int(live_fps_flag(LIVE_OLD_FPS)))
             socket.writeDatagram(message(tag, {*current, LIVE_OLD_EXPERIMENTAL_FPS}), peer, remote);
+        if (qstrcmp(tag, "R28A") == 0) requestWide(sentAt);
     };
     // Seed the handheld's monotonic feedback baseline, then confirm the first
     // actual completed frame without waiting for the 1 Hz statistics report.
@@ -665,11 +673,15 @@ void Receiver::run() {
             bool audio = magic == "R9A1", status = magic == "R3ST" || magic == "R9ST" || magic == "R7ST";
             if (status && b.size() != (magic == "R9ST" ? 108 : magic == "R7ST" ? 76 : 68))
                 continue;
+            const bool wide = magic == "R28W" || magic == "R28Y";
+            if (wide && (!lastWideRequest || now - lastWideRequest >= LIVE_GRAY_WIDE_LEASE_SECONDS * 1000000 || !current ||
+                         word(b, 0) != *current || ip != peer || senderPort != remote || size > LIVE_GRAY_WIDE_DATAGRAM_BYTES))
+                continue;
             if (!status && !audio &&
                 (b.size() < 32 || !(magic == "R10P" || magic == "R10F" || magic == "R19P" || magic == "R3P2" || magic == "R3F2" ||
                                     magic == "R3LP" || magic == "R15P" || magic == "R15F" ||
                                     magic == "R26P" || magic == "R26F" || magic == "R27P" || magic == "R27F" ||
-                                    magic == "R28P" || magic == "R28F" || magic == "R31P" || magic == "R31F" || magic == "R32P" || magic == "R32F")))
+                                    magic == "R28P" || magic == "R28F" || wide || magic == "R31P" || magic == "R31F" || magic == "R32P" || magic == "R32F")))
                 continue;
             if (status) {
                 const auto fps = word(b, 4), capability = b.size() >= 76 ? word(b, 16) : 1000000u;
@@ -843,7 +855,11 @@ void Receiver::run() {
                 timeline.addAudio(b, now);
             else {
                 remote = senderPort;
-                assembler.feed(b, now);
+                const auto completed = assembler.feed(b, now);
+                if (completed && completed->nativeGrayJpeg) {
+                    lastGrayFrame = now;
+                    if (grayAck && qstrcmp(grayAck, "R28A") == 0) requestWide(now);
+                }
             }
         }
         auto now = clockUs();
@@ -1097,6 +1113,9 @@ void Receiver::run() {
             if (qualityCount[i])
                 report[i == 0 ? "jpeg_top_q" : "jpeg_bottom_q"] = double(qualitySum[i]) / qualityCount[i];
         qualitySum = qualityCount = {};
+        report["native_gray_wide_datagrams"] = c.grayWideDatagrams - sessionBase.grayWideDatagrams;
+        report["native_gray_wide_allowed"] = allowGrayWide;
+        report["native_gray_plain_datagrams"] = c.grayPlainDatagrams - sessionBase.grayPlainDatagrams;
         if (c.topDataDatagrams != sessionBase.topDataDatagrams || c.topParityDatagrams != sessionBase.topParityDatagrams) {
             report["top_data_datagrams"] = c.topDataDatagrams - sessionBase.topDataDatagrams;
             report["top_parity_datagrams"] = c.topParityDatagrams - sessionBase.topParityDatagrams;

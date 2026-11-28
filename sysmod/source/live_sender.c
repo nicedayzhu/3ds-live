@@ -25,6 +25,7 @@ typedef struct {
 	u64 totalDue;
 	LiveVideoPacing video;
 	bool firstPacket;
+	bool gray_wide;
 } PacketPacing;
 
 /* Use stream.settings.spare wire time between fresh packets. A repair shares
@@ -114,7 +115,11 @@ static bool send_packet(PacketPacing *pacing, u64 deadline, const char *magic,
 	 */
 	const u32 header =
 	    stream.settings.old_model ? LIVE_SPLIT_HEADER : LIVE_MEDIA_HEADER;
+#ifdef LIVE_SMALL_MEMORY
+	u8 packet[LIVE_GRAY_WIDE_DATAGRAM_BYTES];
+#else
 	u8 packet[LIVE_CHUNK + LIVE_SPLIT_HEADER];
+#endif
 	memcpy(packet, magic, 4);
 	put32(packet + 4, stream.runtime.session);
 	put32(packet + 8, seq);
@@ -305,39 +310,37 @@ static bool sender_prepare(struct tx_frame *tx)
 
 /*
  * Old 3DS top-only frame: one complete single-component JPEG per sequence.
- * The payload is split into 1168-byte data fragments and two interleaved XOR
- * stripes, so any single missing fragment is recoverable from its partner
- * and parity. There is no lower screen and no selective repair.
+ * Alternate data fragments between two XOR stripes. The receiver negotiates
+ * 1336-byte fragments after the first ordinary R28 frames arrive.
  */
 static bool send_top_frame(struct tx_frame *tx, PacketPacing *pacing,
-			   u64 deadline)
+			   u64 deadline, unsigned count, u8 *scratch)
 {
-	const u32 bytes = tx->sizes[0], count = live_data_packets(bytes);
+	const u32 bytes = tx->sizes[0];
 	if (!count || bytes < 4 || bytes > LIVE_GRAY_JPEG_MAX_BYTES)
 		return false;
 	const u8 *top = tx->sending[0];
-	/* Only the fused gray encoder publishes here, and it always writes a
-	 * complete baseline JPEG. */
 	if (top[0] != 0xff || top[1] != 0xd8)
 		return false;
+	const unsigned chunk =
+	    pacing->gray_wide ? LIVE_GRAY_WIDE_CHUNK : LIVE_CHUNK;
+	const char *data_tag = pacing->gray_wide ? "R28W" : "R28P";
+	const char *parity_tag = pacing->gray_wide ? "R28Y" : "R28F";
 	for (u32 i = 0; i < count; ++i) {
-		u32 offset = i * LIVE_CHUNK;
+		u32 offset = i * chunk;
 		u32 left = bytes - offset;
-		if (!send_packet(pacing, deadline, "R28P", tx->seq, tx->stamp,
+		if (!send_packet(pacing, deadline, data_tag, tx->seq, tx->stamp,
 				 bytes, 0, i, top + offset,
-				 left < LIVE_CHUNK ? left : LIVE_CHUNK))
+				 left < chunk ? left : chunk))
 			return false;
 	}
 	const unsigned active = live_parity_packets(count, LIVE_PARITY);
-	/* Continue the stripe rotation across frames so two adjacent losses
-	 * always hit different stripes. */
 	unsigned stripe = count % active;
-	u8 scratch[LIVE_CHUNK];
 	for (unsigned i = 0; i < active; ++i) {
-		const u8 *parity =
-		    live_top_parity(top, bytes, stripe, LIVE_PARITY, scratch);
-		if (!send_packet(pacing, deadline, "R28F", tx->seq, tx->stamp,
-				 bytes, 0, stripe, parity, LIVE_CHUNK))
+		const u8 *parity = live_top_parity(top, bytes, stripe,
+						   LIVE_PARITY, chunk, scratch);
+		if (!send_packet(pacing, deadline, parity_tag, tx->seq,
+				 tx->stamp, bytes, 0, stripe, parity, chunk))
 			return false;
 		if (++stripe == active)
 			stripe = 0;
@@ -361,19 +364,32 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 	u32 screenChunks[2] = {live_data_packets(sizes[0]),
 			       live_data_packets(sizes[1])};
 	const bool split = stream.settings.old_model;
+#ifdef LIVE_SMALL_MEMORY
+	pacing->gray_wide =
+	    split && stream.gray_wide_ack &&
+	    live_gray_wide_fits_mtu(
+		__atomic_load_n(&stream.net.local_mtu, __ATOMIC_RELAXED)) &&
+	    svcGetSystemTick() - stream.gray_wide_ack <
+		(u64)LIVE_GRAY_WIDE_LEASE_SECONDS * SYSCLOCK_ARM11;
+#endif
 	const bool shared =
 	    split || (stream.settings.combined_fec && sizes[0] && sizes[1]);
 	u32 dataCount = shared ? live_data_packets(sizes[0] + sizes[1])
 			       : screenChunks[0] + screenChunks[1];
+	if (pacing->gray_wide)
+		dataCount = live_gray_wide_packets(sizes[0]);
 	const unsigned stripes_to_send =
 	    split ? live_parity_packets(dataCount, LIVE_PARITY)
 		  : LIVE_PAIR_PARITY;
 	u32 wire =
 	    shared ? live_combined_wire(sizes[0] + sizes[1])
 		   : live_screen_wire(sizes[0]) + live_screen_wire(sizes[1]);
-	if (split)
-		wire = live_screen_wire(sizes[0]) +
-		       4 * (dataCount + stripes_to_send);
+	if (split) {
+		u32 chunk =
+		    pacing->gray_wide ? LIVE_GRAY_WIDE_CHUNK : LIVE_CHUNK;
+		wire = sizes[0] + stripes_to_send * chunk +
+		       (dataCount + stripes_to_send) * (LIVE_SPLIT_HEADER + 28);
+	}
 	stream.repair_tx.credit =
 	    shared && !split
 		? live_repair_allowance(
@@ -389,8 +405,6 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 			live_av_video_rate(stream.settings.rate,
 					   stream.settings.audio_enabled));
 	if (split) {
-		/* Finish the single panel at the configured wire rate so the
-		 * next capture and the control burst have CPU time left. */
 		pacing->video.rate = stream.settings.rate;
 		pacing->video.peak = stream.settings.rate;
 	}
@@ -418,7 +432,8 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 	if (!split)
 		memset(parity, 0, sizeof parity);
 	if (split) {
-		ok = send_top_frame(tx, pacing, deadline);
+		ok = send_top_frame(tx, pacing, deadline, dataCount,
+				    (u8 *)parity);
 	} else if (shared) {
 		u8 fragment[LIVE_CHUNK];
 		u32 count = dataCount;

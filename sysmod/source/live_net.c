@@ -39,6 +39,14 @@ int live_net_open(struct live_net *net)
 								     : 0;
 	if (!net->diag.bind_errno)
 		net->diag.local_port = ntohs(local.sin_port);
+#ifdef LIVE_SMALL_MEMORY
+	uint32_t mtu = 0;
+	socklen_t length = sizeof mtu;
+	if (SOCU_GetNetworkOpt(SOL_CONFIG, NETOPT_IP_MTU, &mtu, &length) != 0 ||
+	    length != sizeof mtu)
+		mtu = 0;
+	__atomic_store_n(&net->local_mtu, mtu, __ATOMIC_RELAXED);
+#endif
 	net->fd = sock;
 	return sock;
 }

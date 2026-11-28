@@ -217,6 +217,13 @@ static u32 gray_clock_us(void)
 #endif
 static u32 captureGeneration;
 static u64 lastKick;
+static u32 status_updates;
+
+void capture_note_status_update(void)
+{
+	++status_updates;
+}
+
 bool small_capture_current(u32 generation)
 {
 	/* A queued wake can outlive HOME invalidation and observe the new
@@ -406,6 +413,14 @@ static void stop_vram_worker(void)
 	vram_worker = NULL;
 }
 
+static void restore_capture_priority(s32 *previous)
+{
+	if (*previous >= 0) {
+		svcSetThreadPriority(CUR_THREAD_HANDLE, *previous);
+		*previous = -1;
+	}
+}
+
 /*
  * Copy the top screen in column groups and pack four-bit luma straight from
  * the copied pixels. The DMA moves complete columns because they are
@@ -414,7 +429,7 @@ static void stop_vram_worker(void)
 static bool native_dma_frame(u8 *dst, u32 addr, u32 span, u32 format,
 			     u32 row_bytes, u32 pitch, unsigned columns,
 			     u32 generation, bool (*current)(u32),
-			     u64 *wait_ticks, u64 *sample_ticks)
+			     u64 *wait_ticks, u64 *sample_ticks, s32 *previous)
 {
 	if (!current(generation))
 		return false;
@@ -455,6 +470,11 @@ static bool native_dma_frame(u8 *dst, u32 addr, u32 span, u32 format,
 		}
 		if (!current(generation))
 			break;
+		/* A completed whole-frame DMA belongs to this worker. The
+		 * display can flip while we invalidate its cache and convert it
+		 * to luma. */
+		if (snapshot)
+			restore_capture_priority(previous);
 		ok = read_dma_cache(pixels, bytes);
 		if (!ok)
 			break;
@@ -567,7 +587,7 @@ static void prepare_snapshot(Screen *screen, u32 span, bool vram,
 }
 
 static bool read_gray_top(u8 *gray, u32 generation, bool (*current)(u32),
-			  bool *vram)
+			  bool *vram, s32 *previous)
 {
 	const volatile u32 *lcd = (const volatile u32 *)0x1EF00400u;
 	u64 field_end = align_to_flip(lcd);
@@ -577,6 +597,8 @@ static bool read_gray_top(u8 *gray, u32 generation, bool (*current)(u32),
 	const u32 row_bytes = 240 * (format == 0 ? 4 : format == 1 ? 3 : 2);
 	enum { columns = 400 };
 	const bool mapped_vram = in_vram(address);
+	if (!mapped_vram)
+		restore_capture_priority(previous);
 	if (vram)
 		*vram = mapped_vram;
 	if (format > 4 || stride < row_bytes ||
@@ -612,7 +634,7 @@ static bool read_gray_top(u8 *gray, u32 generation, bool (*current)(u32),
 	} else {
 		copied = native_dma_frame(gray, address, span, format,
 					  row_bytes, pitch, columns, generation,
-					  current, &wait, &sample);
+					  current, &wait, &sample, previous);
 	}
 	if (copied && mapped_vram && screens[0].capacity >= span)
 		++s->vram_snapshot_frames;
@@ -647,15 +669,14 @@ bool small_capture_gray_top(u8 *gray, u32 generation, bool (*current)(u32),
 {
 	/* Catch the flip promptly on HOME; JPEG and normal game capture
 	 * retain their background priorities. No busy waiting for VBlank. */
-	s32 previous;
-	bool raised =
-	    generation && vram_worker && in_vram(top_display_address()) &&
-	    R_SUCCEEDED(svcGetThreadPriority(&previous, CUR_THREAD_HANDLE)) &&
-	    previous > 0x30 &&
-	    R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE, 0x30));
-	bool ok = read_gray_top(gray, generation, current, vram);
-	if (raised)
-		svcSetThreadPriority(CUR_THREAD_HANDLE, previous);
+	s32 priority, previous = -1;
+	if (generation && in_vram(top_display_address()) &&
+	    R_SUCCEEDED(svcGetThreadPriority(&priority, CUR_THREAD_HANDLE)) &&
+	    priority > 0x30 &&
+	    R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE, 0x30)))
+		previous = priority;
+	bool ok = read_gray_top(gray, generation, current, vram, &previous);
+	restore_capture_priority(&previous);
 	return ok;
 }
 
@@ -946,6 +967,7 @@ bool capture_start(bool old_model)
 #ifdef LIVE_SMALL_MEMORY
 	(void)old_model;
 	lastKick = 0;
+	status_updates = 0;
 	/* Retail reports time each frame; the timing build also measures
 	 * DCT and entropy separately (three clock calls per MCU). */
 #ifdef LIVE_FRAME_TIMING
@@ -980,12 +1002,6 @@ bool capture_start(bool old_model)
 #endif
 		return false;
 	}
-#ifdef LIVE_SMALL_MEMORY
-	LightEvent_Init(&vram_ready, RESET_ONESHOT);
-	LightEvent_Init(&vram_done, RESET_ONESHOT);
-	vram_worker =
-	    threadCreate(vram_half_worker, NULL, 4096, 0x30, 0, false);
-#endif
 	if (!live_audio_active())
 		return true;
 	// A DSP mix block lasts 4.89 ms. Poll above the display/DMA thread
@@ -994,6 +1010,18 @@ bool capture_start(bool old_model)
 	audioThread = threadCreate(audio_main, NULL, 8192, 0x18, 1, false);
 	return audioThread != NULL;
 }
+
+#ifdef LIVE_SMALL_MEMORY
+/* A whole-frame DMA snapshot works without this optional fallback. Start
+ * it after the threads required for video, user input and status updates. */
+void capture_start_vram_worker(void)
+{
+	LightEvent_Init(&vram_ready, RESET_ONESHOT);
+	LightEvent_Init(&vram_done, RESET_ONESHOT);
+	vram_worker =
+	    threadCreate(vram_half_worker, NULL, 4096, 0x30, 0, false);
+}
+#endif
 
 void capture_invalidate(void)
 {
@@ -1109,6 +1137,26 @@ bool capture_stop(void)
 			setvbuf(f, (char *)small_capture_storage.frames[0],
 				_IOFBF, 4096);
 			bool ok = capture_trace_write(f, &small_capture_trace);
+			/* This file is saved after capture and JPEG have
+			 * stopped, even when the sender cannot finish the main
+			 * report. */
+			ok = ok &&
+			     fiprintf(
+				 f,
+				 "published_top=%lu\nvideo_sendto_returns=%lu\n"
+				 "sender_loop_entries=%lu\nstatus_worker_"
+				 "updates=%lu\nlocal_ip_mtu=%lu\n",
+				 (unsigned long)stream.runtime.sequence,
+				 (unsigned long)__atomic_load_n(
+				     &stream.counters.send_calls,
+				     __ATOMIC_RELAXED),
+				 (unsigned long)__atomic_load_n(
+				     &stream.counters.sender_turns,
+				     __ATOMIC_RELAXED),
+				 (unsigned long)status_updates,
+				 (unsigned long)__atomic_load_n(
+				     &stream.net.local_mtu,
+				     __ATOMIC_RELAXED)) >= 0;
 			ok = fclose(f) == 0 && ok;
 			saved = live_report_commit(tmp, path, ok);
 		}

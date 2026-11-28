@@ -194,7 +194,7 @@ static void grayProtection() {
         else {
             uint8_t scratch[LIVE_CHUNK];
             const auto *parity = live_top_parity(reinterpret_cast<const uint8_t *>(image.constData()), image.size(),
-                                                 i - 4, LIVE_PARITY, scratch);
+                                                 i - 4, LIVE_PARITY, LIVE_CHUNK, scratch);
             payload = QByteArray(reinterpret_cast<const char *>(parity), Chunk);
         }
         packets[i] = message(i < 4 ? "R26P" : "R26F", {1, 1, 10, LIVE_GRAY_TOP_BYTES, 0,
@@ -250,7 +250,7 @@ static void grayProtection() {
         if (!parity) return b + native.mid(i * Chunk, Chunk);
         uint8_t scratch[LIVE_CHUNK];
         const auto *piece = live_top_parity(reinterpret_cast<const uint8_t *>(native.constData()),
-                                            native.size(), index, 2, scratch);
+                                            native.size(), index, 2, LIVE_CHUNK, scratch);
         return b + QByteArray(reinterpret_cast<const char *>(piece), Chunk);
     };
     Assembler full;
@@ -274,6 +274,74 @@ static void grayProtection() {
     native.replace(0, 4, "LTG1");
     for (int i = 0; i < chunks; ++i) mismatch.feed(nativePacket(i), 20 + i);
     require(mismatch.counts.invalid == 1 && !mismatch.counts.complete, "Accepted native R27 with a smooth LTG1 tag");
+}
+static void wideGrayJpeg() {
+    constexpr int width = LIVE_GRAY_WIDE_CHUNK;
+    static_assert(LIVE_GRAY_WIDE_CAPABILITY == 5 && LIVE_GRAY_WIDE_DATAGRAM_BYTES + 28 == 1400,
+                  "R28 capability 5 identifies the 1400-byte IPv4 packet layout");
+    for (int size : {width - 21, width, width + 21, 2 * width, 2 * width + 21, 4 * width + 21}) {
+        // The socket test decodes a real image. Here each indexed byte detects bad offsets or tail recovery.
+        QByteArray jpeg = QByteArray::fromHex("ffd8ffc0000b0800f0019001011100");
+        while (jpeg.size() < size - 2) jpeg.append(char((jpeg.size() * 13 + jpeg.size() / width) % 251));
+        jpeg += QByteArray::fromHex("ffd9");
+        const int shards = (size + width - 1) / width;
+        for (quint32 fps : {15u, 20u}) {
+            auto header = [&](const char *tag, quint32 i) {
+                return message(tag, {1, 2, 50000, quint32(size), 0, i, fps, 0});
+            };
+            QList<QByteArray> packets;
+            for (int i = 0; i < shards; ++i)
+                packets.append(header("R28W", i) + jpeg.mid(i * width, width));
+            for (int stripe = 0; stripe < std::min(shards, 2); ++stripe) {
+                QByteArray parity(width, 0);
+                for (int i = stripe; i < shards; i += 2)
+                    for (int k = 0; k < std::min(width, size - i * width); ++k)
+                        parity[k] ^= jpeg[i * width + k];
+                packets.append(header("R28Y", stripe) + parity);
+            }
+            const int count = int(packets.size());
+            for (int lost = 0; lost < (1 << count); ++lost) for (int start : {0, shards}) {
+                Assembler assembler;
+                int delivered = 0;
+                assembler.onPanels = [&](Pair frame) {
+                    require(frame.nativeGrayJpeg && frame.screens[0] == jpeg && frame.screens[1].isEmpty(),
+                            "Wide JPEG recovery changed source bytes");
+                    ++delivered;
+                };
+                int lostPerStripe[2]{};
+                for (int step = 0; step < count; ++step) {
+                    const int i = (start + step) % count;
+                    if (lost & (1 << i)) ++lostPerStripe[i < shards ? i % 2 : i - shards];
+                    else assembler.feed(packets[i], step + 1);
+                }
+                const bool recoverable = lostPerStripe[0] <= 1 && lostPerStripe[1] <= 1;
+                require(delivered == int(recoverable) && assembler.counts.grayWideDatagrams ==
+                        count - qPopulationCount(quint32(lost)) && !assembler.counts.grayPlainDatagrams,
+                        "Incorrect wide JPEG erasure or wire accounting");
+            }
+            Assembler invalid;
+            invalid.feed(header("R28W", shards) + jpeg.left(width), 1);
+            invalid.feed(header("R28W", 0xffffffffu) + jpeg.left(width), 2);
+            invalid.feed(packets[0].chopped(1), 3);
+            invalid.feed(packets[shards] + 'x', 4);
+            invalid.feed(header("R28Y", std::min(2, shards)) + QByteArray(width, 0), 5);
+            auto wrongRate = packets[0];
+            qToLittleEndian(quint32(30), wrongRate.data() + 28);
+            invalid.feed(wrongRate, 6);
+            require(invalid.counts.invalid == 6 && !invalid.counts.grayWideDatagrams,
+                    "Accepted malformed R28 width, index or cadence");
+            if (shards > 1) {
+                invalid.feed(packets[0], 7);
+                invalid.feed(header("R28P", 1) + jpeg.mid(Chunk, Chunk), 8);
+                require(invalid.counts.invalid == 7 && !invalid.counts.complete, "Mixed two chunk widths in a frame");
+            } else {
+                auto halfHeight = packets[0];
+                qToBigEndian(quint16(120), halfHeight.data() + LIVE_SPLIT_HEADER + 7);
+                invalid.feed(halfHeight, 7);
+                require(invalid.counts.invalid == 7 && !invalid.counts.complete, "Wide JPEG accepted a scaled panel");
+            }
+        }
+    }
 }
 static void recoveredUpper() {
     Assembler a;
@@ -605,6 +673,7 @@ int main() {
     independentPanels();
     recoveredUpper();
     grayProtection();
+    wideGrayJpeg();
     lowRateRecovery();
     senderLimitedRecovery();
     restartRows();

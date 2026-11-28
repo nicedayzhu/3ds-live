@@ -26,6 +26,7 @@ struct Pair {
 struct Counts {
     qint64 packets = 0, complete = 0, fullPairs = 0, incomplete = 0, missing = 0, repaired = 0, late = 0, invalid = 0;
     qint64 topDataDatagrams = 0, topParityDatagrams = 0, topAssemblies = 0, topObsoleteComplete = 0;
+    qint64 grayWideDatagrams = 0, grayPlainDatagrams = 0;
 };
 quint32 word(QByteArrayView bytes, int index);
 QByteArray message(QByteArray magic, std::initializer_list<quint32> words);
@@ -70,12 +71,12 @@ class RecoveryCadence {
 };
 
 class Assembler {
-    enum class GrayFormat { None, SmoothTile, NativeTile, NativeJpeg, Mid, Fast };
+    enum class GrayFormat { None, SmoothTile, NativeTile, NativeJpeg, WideJpeg, Mid, Fast };
     struct Fragments {
-        int total = 0, count = 0;
+        int total = 0, count = 0, chunk = Chunk;
         QVector<QByteArray> data;
         std::array<QByteArray, 4> parity;
-        void add(int size, int index, int stripes, bool fec, QByteArrayView payload, Counts &counts);
+        void add(int size, int index, int stripes, bool fec, QByteArrayView payload, Counts &counts, int width = Chunk);
         QByteArray join() const;
         QByteArray range(int begin, int size) const;
     };

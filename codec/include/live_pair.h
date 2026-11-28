@@ -18,11 +18,25 @@
  */
 #define LIVE_MEDIA_HEADER 32u
 #define LIVE_SPLIT_HEADER 36u
+#define LIVE_GRAY_WIDE_CHUNK 1336u
+#define LIVE_GRAY_WIDE_DATAGRAM_BYTES (LIVE_SPLIT_HEADER + LIVE_GRAY_WIDE_CHUNK)
+#define LIVE_GRAY_WIDE_CAPABILITY 5u
+#define LIVE_GRAY_WIDE_LEASE_SECONDS 5u
 #define LIVE_MIN_RATE 400000u
 #define LIVE_MAX_RATE 2000000u
 static inline uint32_t live_data_packets(uint32_t bytes)
 {
 	return bytes / LIVE_CHUNK + (bytes % LIVE_CHUNK != 0);
+}
+/* A zero MTU means the local SOC service did not supply a value. */
+static inline int live_gray_wide_fits_mtu(uint32_t mtu)
+{
+	return !mtu || mtu >= LIVE_GRAY_WIDE_DATAGRAM_BYTES + 28u;
+}
+static inline uint32_t live_gray_wide_packets(uint32_t bytes)
+{
+	return bytes / LIVE_GRAY_WIDE_CHUNK +
+	       (bytes % LIVE_GRAY_WIDE_CHUNK != 0);
 }
 static inline uint32_t live_parity_packets(uint32_t data_packets,
 					   uint32_t stripes)
@@ -33,23 +47,23 @@ static inline uint32_t live_parity_packets(uint32_t data_packets,
  * its own parity packet. Only short or multi-fragment stripes need scratch. */
 static inline const uint8_t *live_top_parity(const uint8_t *top, uint32_t bytes,
 					     unsigned stripe, unsigned stripes,
-					     uint8_t *scratch)
+					     unsigned chunk, uint8_t *scratch)
 {
-	if (stripe >= stripes || stripes > LIVE_PAIR_PARITY ||
-	    stripe * LIVE_CHUNK >= bytes)
+	if (!chunk || chunk > LIVE_GRAY_WIDE_CHUNK || stripe >= stripes ||
+	    stripes > LIVE_PAIR_PARITY || stripe * chunk >= bytes)
 		return NULL;
-	const unsigned skip = stripes * LIVE_CHUNK;
-	const uint8_t *src = top + stripe * LIVE_CHUNK;
-	unsigned left = bytes - stripe * LIVE_CHUNK;
-	if (left >= LIVE_CHUNK && left <= skip)
+	const unsigned skip = stripes * chunk;
+	const uint8_t *src = top + stripe * chunk;
+	unsigned left = bytes - stripe * chunk;
+	if (left >= chunk && left <= skip)
 		return src;
-	unsigned first = left < LIVE_CHUNK ? left : LIVE_CHUNK;
+	unsigned first = left < chunk ? left : chunk;
 	memcpy(scratch, src, first);
-	memset(scratch + first, 0, LIVE_CHUNK - first);
+	memset(scratch + first, 0, chunk - first);
 	while (left > skip) {
 		left -= skip;
 		src += skip;
-		unsigned len = left < LIVE_CHUNK ? left : LIVE_CHUNK;
+		unsigned len = left < chunk ? left : chunk;
 		for (unsigned i = 0; i < len; ++i)
 			scratch[i] ^= src[i];
 	}

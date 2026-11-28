@@ -1,24 +1,66 @@
 #include <assert.h>
 #include <stdio.h>
 #include "live_pair.h"
+static void test_wide_gray(void)
+{
+	assert(LIVE_GRAY_WIDE_DATAGRAM_BYTES + 28 == 1400);
+	uint8_t data[8 * LIVE_GRAY_WIDE_CHUNK + 1];
+	uint8_t expected[LIVE_PARITY][LIVE_GRAY_WIDE_CHUNK] = {{0}};
+	uint8_t temp[LIVE_GRAY_WIDE_CHUNK];
+	for (unsigned size = 1; size <= sizeof data; ++size) {
+		unsigned offset = size - 1;
+		data[offset] = (uint8_t)(offset * 29u + offset / 179u);
+		unsigned index = offset / LIVE_GRAY_WIDE_CHUNK;
+		assert(live_gray_wide_packets(size) == index + 1);
+		expected[index % LIVE_PARITY][offset % LIVE_GRAY_WIDE_CHUNK] ^=
+		    data[offset];
+		for (unsigned stripe = 0; stripe < LIVE_PARITY; ++stripe) {
+			const uint8_t *p =
+			    live_top_parity(data, size, stripe, LIVE_PARITY,
+					    LIVE_GRAY_WIDE_CHUNK, temp);
+			if (stripe <= index)
+				assert(p && !memcmp(p, expected[stripe],
+						    sizeof temp));
+			else
+				assert(!p);
+		}
+	}
+	assert(live_gray_wide_fits_mtu(0));
+	assert(!live_gray_wide_fits_mtu(1399));
+	assert(live_gray_wide_fits_mtu(1400));
+	assert(live_gray_wide_fits_mtu(1500));
+}
 int main(void) {
-    const unsigned rates[]={300000,400000,500000,600000,620000,700000,800000,900000,1000000,1200000,1400000,1600000,1800000,2000000};
-    const unsigned frame_rates[]={15,20,24,30};
-    for(unsigned ri=0;ri<sizeof rates/sizeof rates[0];ri++)for(unsigned fi=0;fi<sizeof frame_rates/sizeof frame_rates[0];fi++) {
-        unsigned rate=rates[ri],fps=frame_rates[fi];
-        assert(live_valid_fps(fps));
-        unsigned budget=live_pair_budget(rate,fps);
-        unsigned combined=live_combined_budget(rate,fps);
-        assert(live_combined_wire(combined)<=rate/fps*96/100);
-        assert(live_combined_wire(combined+1)>rate/fps*96/100);
-        assert(combined>=budget);
-        assert(budget<=128000);
-        for(unsigned top=1024;top<budget-1024;top++) {
-            unsigned bottom=budget-top;
-            assert((uint64_t)(live_screen_wire(top)+live_screen_wire(bottom))*fps+104<=rate);
-        }
-        for(unsigned q=2;q<=95;q++)assert(live_lower_quality(q,budget+1,budget)<q);
-    }
+	test_wide_gray();
+	const unsigned rates[] = {300000,  400000,  500000,  600000,  620000,
+				  700000,  800000,  900000,  1000000, 1200000,
+				  1400000, 1600000, 1800000, 2000000};
+	const unsigned frame_rates[] = {15, 20, 24, 30};
+	for (unsigned ri = 0; ri < sizeof rates / sizeof rates[0]; ri++)
+		for (unsigned fi = 0;
+		     fi < sizeof frame_rates / sizeof frame_rates[0]; fi++) {
+			unsigned rate = rates[ri], fps = frame_rates[fi];
+			assert(live_valid_fps(fps));
+			unsigned budget = live_pair_budget(rate, fps);
+			unsigned combined = live_combined_budget(rate, fps);
+			assert(live_combined_wire(combined) <=
+			       rate / fps * 96 / 100);
+			assert(live_combined_wire(combined + 1) >
+			       rate / fps * 96 / 100);
+			assert(combined >= budget);
+			assert(budget <= 128000);
+			for (unsigned top = 1024; top < budget - 1024; top++) {
+				unsigned bottom = budget - top;
+				assert((uint64_t)(live_screen_wire(top) +
+						  live_screen_wire(bottom)) *
+					       fps +
+					   104 <=
+				       rate);
+			}
+			for (unsigned q = 2; q <= 95; q++)
+				assert(live_lower_quality(q, budget + 1,
+							  budget) < q);
+		}
     assert(!live_valid_fps(60)&&!live_valid_fps(0));
     assert(!live_valid_fps(35)&&!live_valid_fps(40)&&!live_valid_fps(45));
     assert(live_migrate_fps(35)==30&&live_migrate_fps(40)==30&&live_migrate_fps(24)==24);
@@ -104,11 +146,13 @@ int main(void) {
         tiles[i] = (uint8_t)((i * 13u + i / 251u) & 255);
         parity[i / LIVE_CHUNK % LIVE_PAIR_PARITY][i % LIVE_CHUNK] ^= tiles[i];
         for (unsigned stripe = 0; stripe < LIVE_PAIR_PARITY; ++stripe) {
-            const uint8_t *p = live_top_parity(tiles, i + 1, stripe, LIVE_PAIR_PARITY, parity_scratch);
-            if (stripe * LIVE_CHUNK > i)
-                assert(!p);
-            else
-                assert(p && !memcmp(p, parity[stripe], LIVE_CHUNK));
+		const uint8_t *p =
+		    live_top_parity(tiles, i + 1, stripe, LIVE_PAIR_PARITY,
+				    LIVE_CHUNK, parity_scratch);
+		if (stripe * LIVE_CHUNK > i)
+			assert(!p);
+		else
+			assert(p && !memcmp(p, parity[stripe], LIVE_CHUNK));
         }
     }
     uint8_t top[3509],bottom[1267],chunk[LIVE_CHUNK+16];

@@ -138,16 +138,30 @@ Earlier sender formats remain readable by Qt, including single-screen `R3LP` and
 
 The Old 3DS streams the upper panel as a single-component baseline JPEG at 15 FPS by default, with an optional 20 FPS target and a 600000 B/s cap. Each source pixel contributes one four-bit luma sample. The receiver displays all 400 × 240 pixels at native resolution.
 
-The handheld offers `R28S` in its periodic status burst; a compatible player
-answers `R28A`. Both are 12 bytes: the four-byte tag, the little-endian
-session ID and version 1. Streaming does **not** wait for the acknowledgement
-— a lost `R28A` would otherwise delay the first frame, and no fallback format
-exists. A player supporting the optional cadence also sends a 12-byte
-`R28A(session, 20)` when the sender advertises only 15 FPS. An updated sender
-then advertises both 15 and 20 in the normal status mask. This acknowledgement
-alone leaves the cadence at 15. An explicit 20 FPS configuration selects the
-experiment. Players with other targets request 15. A new session or peer starts
-at 15, and older senders ignore the extra acknowledgement.
+The handheld starts sending `R28P` data and `R28F` parity immediately and
+includes `R28S(session, 1)` in its periodic status burst. A compatible player
+answers `R28A(session, 1)`. Both messages carry a four-byte tag and two
+little-endian uint32 values. Optional features use additional 12-byte
+acknowledgements from the current peer for the same session.
+
+| `R28A` value | Meaning |
+| --- | --- |
+| 1 | Acknowledge support for native grayscale JPEG. |
+| 20 | Request advertisement of the optional 20 FPS target when only 15 FPS is advertised. The normal frame-rate configuration selects the experiment. |
+| 5 | Request or renew 1336-byte fragments. A receiver that has acknowledged `R28S` can request them as soon as it assembles and validates the first ordinary grayscale JPEG. |
+
+A new peer or session starts at 15 FPS. The sender initially advertises
+`1 << 15` in word 17 of `R7ST`, adding `1 << 20` for a peer supporting
+the experiment. A receiver with any target other than an explicit 20 FPS uses
+15 FPS. Both cadences support wide fragments. The sender starts each new
+peer or session with the 1168-byte format. After receiving an acknowledgement
+with value 5, it can use wide fragments for the next five seconds. The player
+renews at most once a second while it has validated a grayscale frame within
+the past second. Each renewal restarts the five-second interval. If renewals
+stop, the handheld resumes `R28P`/`R28F` at the selected cadence.
+When the handheld reports an interface MTU below 1400 bytes, the sender uses
+ordinary fragments. Older peers use the original acknowledgements and
+1168-byte fragments. Both fragment sizes use the sender's ordinary pacing.
 
 `R28P` data and `R28F` parity use the **36-byte** split media header: session,
 sequence, capture timestamp in µs, upper-panel size, lower-panel size (always
@@ -156,13 +170,22 @@ capture timestamp. Because there is no lower panel that last word must be zero �
 receivers reject a top-only datagram whose last word is non-zero, so the payload
 always starts at byte 36. The frame is "complete" once every data fragment
 arrives; parity is only used for repair, never for completion.
-The payload is split into 1168-byte data fragments; two XOR stripes cover the
-even and odd data indices, zero-padded on the last fragment. Any single
-missing fragment is recoverable from its partner and parity, so the receiver
-never needs selective repair for this stream.
+The payload is split into 1168-byte data fragments. Two XOR stripes cover
+the even and odd data indices, with the last fragment zero-padded for XOR.
+A received parity stripe can recover one missing data fragment in that stripe.
+
+`R28W` carries one JPEG data fragment of up to 1336 bytes after the same
+36-byte header. The fragment index gives its offset in units of 1336 bytes.
+The final data fragment carries the remaining JPEG bytes. Each `R28Y`
+datagram carries one 1336-byte XOR parity stripe with its stripe index.
+Even and odd fragment indices form separate stripes, with zero padding for
+the final XOR input. A full UDP payload is 1372 bytes. With the usual
+20-byte IPv4 header and 8-byte UDP header, an IP packet totals 1400 bytes. For
+example, a 9200-byte JPEG takes seven wide data packets and two parity packets.
+The same JPEG uses eight ordinary data packets and two parity packets.
 
 The encoder packs two four-bit luma samples per byte and encodes 8 × 8 blocks
-with restart markers per MCU row. The payload target is 9344 bytes, the hard limit is 12848 bytes, and automatic quality goes up to Q75. The player accepts older 20 and 30 FPS R28 streams and the older 400 × 120 and 200 × 120 sizes. Current firmware advertises `1 << 15` in word 17 of R7ST.
+with restart markers per MCU row. The payload target is 9344 bytes, the hard limit is 12848 bytes, and automatic quality goes up to Q75. The player accepts older 20 and 30 FPS R28 streams and the older 400 × 120 and 200 × 120 sizes.
 
 ### Explicit end of a stream
 

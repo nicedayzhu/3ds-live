@@ -291,6 +291,9 @@ void row_peer(bool enable, bool forget)
 
 void reset_peer_config(void)
 {
+#ifdef LIVE_SMALL_MEMORY
+	stream.gray_wide_ack = 0;
+#endif
 	stream.settings.pacing_mode = 1;
 	stream.runtime.packet_report.flags = 0;
 	live_repair_clear(&stream.repair_history);
@@ -392,6 +395,9 @@ static void stream_reset(void)
 	stream.settings.quality_target = 0;
 	stream.settings.quality = 60;
 	stream.settings.spare = 0;
+#ifdef LIVE_SMALL_MEMORY
+	stream.gray_wide_ack = 0;
+#endif
 	stream.settings.old_20fps_supported = false;
 	/* The gray path has exactly one panel; the pair path starts dual. */
 	stream.settings.screen_mask = stream.settings.old_model ? 1 : 3;

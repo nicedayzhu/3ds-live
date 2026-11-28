@@ -182,6 +182,9 @@ struct live_stream {
 	struct live_repair_tx repair_tx;
 	LiveRepairHistory repair_history;
 	LivePendingQueue pending;
+#ifdef LIVE_SMALL_MEMORY
+	u64 gray_wide_ack; /* Owned by the sender thread. */
+#endif
 };
 
 extern struct live_stream stream;

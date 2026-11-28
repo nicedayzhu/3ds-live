@@ -19,7 +19,7 @@ struct capture {
 	unsigned pacing_calls;
 	unsigned ack_r20;
 	uint64_t gray_at;
-	bool gray_20fps;
+	uint32_t gray_value;
 	unsigned repair_peer;
 	unsigned repair_requests;
 	unsigned row_flags;
@@ -65,9 +65,9 @@ static void on_r20(uint64_t now)
 	c->ack_r20++;
 }
 
-static void on_gray(bool supports_20fps, uint64_t now)
+static void on_gray(uint32_t value, uint64_t now)
 {
-	ctx->gray_20fps = supports_20fps;
+	ctx->gray_value = value;
 	ctx->gray_at = now;
 }
 
@@ -204,12 +204,12 @@ static void test_rows_repair_and_feedback(void)
 	uint8_t offer[12] = "R28A";
 	uint8_t repair[16] = "R19N";
 	uint8_t feedback[28] = "R3FB";
+	const uint32_t gray_values[] = {1, 5, 20};
 	const uint64_t now = 1234;
 
 	ctx = &c;
 
-	/* R28A is the only remaining gray capability: the Old 3DS has one
-	 * fixed frame format. */
+	/* All negotiated features use the existing 12-byte R28A envelope. */
 	put32(offer + 8, 9);
 	assert(
 	    live_control_handle(offer, sizeof offer, now, 3, true, 60, &ops));
@@ -217,20 +217,29 @@ static void test_rows_repair_and_feedback(void)
 	put32(offer + 8, 1);
 	assert(!live_control_handle(offer, sizeof offer - 1, now, 3, true, 60,
 				    &ops));
-	assert(live_control_handle(offer, sizeof offer, now + 1, 3, true, 60,
-				   &ops));
-	assert(c.gray_at == now + 1 && !c.gray_20fps);
-	put32(offer + 8, 20);
-	assert(live_control_handle(offer, sizeof offer, now + 1, 3, true, 60,
-				   &ops));
-	assert(c.gray_20fps);
+	assert(!c.gray_at);
+	for (unsigned i = 0; i < sizeof gray_values / sizeof gray_values[0];
+	     ++i) {
+		uint64_t at = now + 1 + i;
+		put32(offer + 8, gray_values[i]);
+		assert(live_control_handle(offer, sizeof offer, at, 3, true, 60,
+					   &ops));
+		assert(c.gray_at == at && c.gray_value == gray_values[i]);
+	}
+	/* Older experimental receivers keep using ordinary R28P/F. */
+	for (uint32_t value = 2; value <= 4; ++value) {
+		put32(offer + 8, value);
+		assert(live_control_handle(offer, sizeof offer, now + 4, 3,
+					   true, 60, &ops));
+		assert(c.gray_at == now + 3);
+	}
 	memcpy(offer, "R31A", 4);
-	assert(!live_control_handle(offer, sizeof offer, now + 2, 3, true, 60,
+	assert(!live_control_handle(offer, sizeof offer, now + 5, 3, true, 60,
 				    &ops));
 	memcpy(offer, "R26A", 4);
-	assert(!live_control_handle(offer, sizeof offer, now + 2, 3, true, 60,
+	assert(!live_control_handle(offer, sizeof offer, now + 5, 3, true, 60,
 				    &ops));
-	assert(c.gray_at == now + 1);
+	assert(c.gray_at == now + 3);
 	put32(rows + 8, 1);
 	put32(rows + 12, 0x10203040);
 	assert(live_control_handle(rows, sizeof(rows), now, 3, true, 60, &ops));
