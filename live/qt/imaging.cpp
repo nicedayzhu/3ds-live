@@ -126,6 +126,13 @@ QImage decode(const QByteArray &wire, int w) {
     buffer.open(QIODevice::ReadOnly);
     QImageReader reader(&buffer, "jpeg");
     const QSize panel(w, 240);
+    if (!compact && w == 400 && reader.size() == QSize(400, 120)) {
+        // The console sends every column but every second row: double the
+        // height only, so horizontal detail stays native.
+        auto sampled = reader.read();
+        if (sampled.isNull()) return {};
+        return sampled.scaled(panel, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
+    }
     if (!compact && (w == 400 || w == 320) && reader.size() == QSize(w / 2, 120)) {
         // Current firmware sends the native 400x240 panel, which takes the
         // path below untouched. Only older builds still send a half-size

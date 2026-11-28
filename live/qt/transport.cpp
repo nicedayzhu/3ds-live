@@ -455,7 +455,8 @@ bool Assembler::restorePanel(Partial &part, int screen, QByteArray &panel, Pair 
 // on the console; the receiver doubles the latter. Anything else of this size
 // is a different transport.
 static bool grayPanelSize(int height, int width) {
-    return (height == 240 && width == 400) || (height == 120 && width == 200);
+    return (height == 240 && width == 400) || (height == 120 && width == 400) ||
+           (height == 120 && width == 200);
 }
 // Check the declared geometry and channel count before handing an R28 frame to
 // the JPEG decoder. Other JPEG transports can legitimately carry half-size RGB.
