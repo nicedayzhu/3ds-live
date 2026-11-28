@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static uint16_t small[200 * 120], expanded[400 * 240];
@@ -101,12 +102,13 @@ static void compare_bands(void)
 	unsigned native_limited, band_limited;
 	size_t limit = LIVE_GRAY_JPEG_MAX_BYTES;
 	result[limit] = reference[limit] = 0xab;
-	size_t native = live_jpeg_encode_gray4(src.packed, 75, reference,
-					       limit, NULL, 0, &native_limited);
+	size_t native = live_jpeg_encode_gray4(src.packed, 75, reference, limit,
+					       NULL, 0, &native_limited);
 	src.next_row = 0;
 	src.fail_at = 30;
-	size_t band = live_jpeg_encode_gray4_bands(
-	    scratch, read_band, &src, 75, result, limit, NULL, 0, &band_limited);
+	size_t band =
+	    live_jpeg_encode_gray4_bands(scratch, read_band, &src, 75, result,
+					 limit, NULL, 0, &band_limited);
 	assert(native > band && band && native <= limit);
 	assert(native_limited < band_limited);
 	assert(result[limit] == 0xab && reference[limit] == 0xab);
@@ -226,8 +228,58 @@ static void compare(unsigned width, unsigned q)
 	    !live_jpeg_encode_sampled(small, width, q, result, 1024, NULL, 0));
 }
 
+static void compare_cached_native(void)
+{
+	static uint8_t frame[LIVE_GRAY_FRAME_BYTES];
+	static uint8_t expected[7][LIVE_SMALL_JPEG_BYTES];
+	size_t sizes[7];
+	unsigned limits[7];
+	const unsigned qs[] = {54, 54, 54, 54, 75, 75, 75};
+	void *work = malloc(live_jpeg_gray4_native_cache_size());
+	assert(work);
+	for (unsigned pass = 0; pass < 2; ++pass) {
+		live_jpeg_gray4_bind_native_cache(pass ? work : NULL);
+		for (unsigned x = 0; x < 400; ++x)
+			for (unsigned y = 0; y < 120; ++y)
+				frame[x * 120 + y] =
+				    (uint8_t)((x / 6 + y / 4) * 17);
+		for (unsigned i = 0; i < 7; ++i) {
+			if (i == 2 || i == 5)
+				for (unsigned x = 80; x < 176; ++x)
+					memset(frame + x * 120 + 24,
+					       (int)(53 * i), 16);
+			unsigned limited;
+			if (pass && i == 2) {
+				rows = 0;
+				assert(!live_jpeg_encode_gray4(
+				    frame, qs[i], result, sizeof result,
+				    cancel_on_third_row, 42, &limited));
+				assert(rows == 3);
+			}
+			size_t n = live_jpeg_encode_gray4(frame, qs[i], result,
+							  sizeof result, NULL,
+							  0, &limited);
+			assert(n);
+			if (!pass) {
+				memcpy(expected[i], result, n);
+				sizes[i] = n;
+				limits[i] = limited;
+			} else {
+				assert(n == sizes[i] && limited == limits[i]);
+				assert(!memcmp(expected[i], result, n));
+				if (i == 1)
+					assert(live_jpeg_gray4_cached_blocks() >
+					       0);
+			}
+		}
+	}
+	live_jpeg_gray4_bind_native_cache(NULL);
+	free(work);
+}
+
 int main(void)
 {
+	compare_cached_native();
 	native_gray();
 	compare_bands();
 	compare(400, 40);

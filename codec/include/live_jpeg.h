@@ -38,6 +38,10 @@ size_t live_jpeg_encode_gray4(const uint8_t *packed, unsigned quality,
 #define LIVE_GRAY_CACHE_BYTES 47104u
 void live_jpeg_gray4_bind_cache(void *storage);
 unsigned live_jpeg_gray4_cached_blocks(void);
+/* Optional four-byte aligned workspace for native packed input. The single
+ * encoder owns it until unbound. Its capacity is reported in bytes. */
+size_t live_jpeg_gray4_native_cache_size(void);
+void live_jpeg_gray4_bind_native_cache(void *storage);
 #ifdef LIVE_SMALL_MEMORY
 /* First LIVE_SMALL_JPEG_BYTES in the sampled JPEG staging area.
  * Aligned to 32 bytes. Return it to the codec before any staged encode;

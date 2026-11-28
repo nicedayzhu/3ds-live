@@ -209,10 +209,12 @@ static u32 trace_time_us(u64 tick)
 
 /* Encoder diagnostics clock: the same session microsecond scale the trace
  * uses, so the per-block split lines up with the per-frame times. */
+#ifdef LIVE_FRAME_TIMING
 static u32 gray_clock_us(void)
 {
 	return trace_time_us(svcGetSystemTick());
 }
+#endif
 static u32 captureGeneration;
 static u64 lastKick;
 bool small_capture_current(u32 generation)
@@ -944,8 +946,11 @@ bool capture_start(bool old_model)
 #ifdef LIVE_SMALL_MEMORY
 	(void)old_model;
 	lastKick = 0;
-	/* Per-block JPEG diagnostics for live-stats.txt. */
+	/* Retail reports time each frame; the timing build also measures
+	 * DCT and entropy separately (three clock calls per MCU). */
+#ifdef LIVE_FRAME_TIMING
 	live_jpeg_gray4_bind_clock(gray_clock_us);
+#endif
 	capture_trace_reset(&small_capture_trace, stream.runtime.session,
 			    trace_time_us(epoch));
 	__atomic_add_fetch(&captureGeneration, 1, __ATOMIC_RELEASE);

@@ -61,6 +61,28 @@ static struct {
 
 static Thread gray_encoder;
 static bool encoder_stopping;
+static Handle native_cache_block;
+static bool native_cache_tried;
+enum { NATIVE_CACHE_ADDRESS = 0x11800000u };
+
+/* Try only after a VRAM frame has been acquired. Snapshot storage takes
+ * precedence. The encoder still works if the optional block is denied. */
+static void open_native_cache(void)
+{
+	native_cache_tried = true;
+	u32 bytes = (live_jpeg_gray4_native_cache_size() + 4095u) & ~4095u;
+	Handle block;
+	if (R_FAILED(svcCreateMemoryBlock(&block, 0, bytes, MEMPERM_READWRITE,
+					  MEMPERM_READ)))
+		return;
+	if (R_FAILED(svcMapMemoryBlock(block, NATIVE_CACHE_ADDRESS,
+				       MEMPERM_READWRITE, MEMPERM_DONTCARE))) {
+		svcCloseHandle(block);
+		return;
+	}
+	native_cache_block = block;
+	live_jpeg_gray4_bind_native_cache((void *)NATIVE_CACHE_ADDRESS);
+}
 
 static u8 *gray_slot(unsigned index)
 {
@@ -233,6 +255,8 @@ static void encode_job(const struct gray_job *job, const u8 *pixels)
 	if (q > ceiling)
 		q = ceiling;
 
+	if (job->vram && !native_cache_tried)
+		open_native_cache();
 	u8 *out = stream.buffers.encoded[0];
 	u32 sends = video_send_count();
 	u64 encode_begin = svcGetSystemTick();
@@ -368,6 +392,13 @@ void small_video_encoder_stop(void)
 	threadJoin(gray_encoder, U64_MAX);
 	threadFree(gray_encoder);
 	gray_encoder = NULL;
+	if (native_cache_block) {
+		live_jpeg_gray4_bind_native_cache(NULL);
+		svcUnmapMemoryBlock(native_cache_block, NATIVE_CACHE_ADDRESS);
+		svcCloseHandle(native_cache_block);
+		native_cache_block = 0;
+	}
+	native_cache_tried = false;
 }
 
 void small_video_frame(u32 pts, u32 generation)

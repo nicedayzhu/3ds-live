@@ -557,6 +557,30 @@ typedef struct {
 _Static_assert(sizeof(GrayCachedBlock) * gray_cache_slots <=
 		   LIVE_GRAY_CACHE_BYTES,
 	       "gray cache exceeds Old 3DS scratch");
+/* A restart row has no predictor or bitstream dependency on the preceding
+ * row. Keep the previous successful native frame plus sparse coefficients
+ * for individual tiles within rows that did change. Encoder thread only. */
+typedef struct {
+	uint8_t packed[LIVE_GRAY_FRAME_BYTES], jpeg[LIVE_GRAY_JPEG_MAX_BYTES];
+	GrayCachedBlock blocks[30 * 50];
+	uint16_t offset[31];
+	uint32_t full_rows;
+	unsigned quality;
+} GrayNativeCache;
+static GrayNativeCache *native_cache;
+
+size_t live_jpeg_gray4_native_cache_size(void)
+{
+	return sizeof(GrayNativeCache);
+}
+
+void live_jpeg_gray4_bind_native_cache(void *storage)
+{
+	native_cache = storage;
+	if (native_cache)
+		memset(native_cache, 0, sizeof *native_cache);
+}
+
 static GrayCachedBlock *gray_cache;
 static uint32_t gray_cache_valid[gray_cache_slots / 32];
 static unsigned gray_cached_blocks;
@@ -661,8 +685,8 @@ static inline void gray_load_columns(uint32_t words[8], const uint8_t *src,
 }
 
 static unsigned gray_block(JPEGE_IMAGE *im, const uint32_t *input, GrayAc *ac,
-			   bool use_cache, unsigned *flat, unsigned *reused,
-			   unsigned *hits)
+			   GrayCachedBlock *position, bool use_cache,
+			   unsigned *flat, unsigned *reused, unsigned *hits)
 {
 	unsigned gray = input[0] & 15;
 	uint32_t same = gray * 0x11111111u;
@@ -675,11 +699,14 @@ static unsigned gray_block(JPEGE_IMAGE *im, const uint32_t *input, GrayAc *ac,
 		return 0;
 	}
 	unsigned slot = 0;
-	GrayCachedBlock *entry = NULL;
+	GrayCachedBlock *entry = position;
 	if (use_cache) {
 		slot = gray_block_hash(input);
 		entry = &gray_cache[slot];
-		if ((gray_cache_valid[slot / 32] & (1u << (slot % 32))) &&
+	}
+	if (entry) {
+		if ((position ||
+		     (gray_cache_valid[slot / 32] & (1u << (slot % 32)))) &&
 		    entry->quality == gray_quant_quality &&
 		    !memcmp(entry->words, input, sizeof entry->words)) {
 			im->MCUs[0] = entry->dc;
@@ -713,10 +740,10 @@ static unsigned gray_block(JPEGE_IMAGE *im, const uint32_t *input, GrayAc *ac,
 #endif
 	im->MCUs[0] = gray_dc(im, im->MCUs[0]);
 	unsigned count = 0;
-	/* Fix all 63 zigzag offsets at compile time. On ARM11 this avoids
-	 * fetching the zigzag index and branching back for every zero AC. */
+	/* Keep the fallback transform's instruction footprint small enough to
+	 * share the ARM11 instruction cache with the entropy writer. */
 #if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 63
+#pragma GCC unroll 7
 #endif
 	for (unsigned i = 1; i < 64; ++i) {
 		int v = im->MCUs[cZigZag2[i]];
@@ -735,7 +762,8 @@ static unsigned gray_block(JPEGE_IMAGE *im, const uint32_t *input, GrayAc *ac,
 		entry->dc = im->MCUs[0];
 		entry->count = count;
 		entry->quality = gray_quant_quality;
-		gray_cache_valid[slot / 32] |= 1u << (slot % 32);
+		if (!position)
+			gray_cache_valid[slot / 32] |= 1u << (slot % 32);
 	}
 	return count;
 }
@@ -814,6 +842,16 @@ static bool native_row_uniform(const uint8_t *packed, unsigned row)
 	return true;
 }
 
+static bool native_row_matches(const uint8_t *a, const uint8_t *b, unsigned row)
+{
+	unsigned offset = (29 - row) * 4;
+	for (unsigned x = 0; x < 400; ++x, offset += 120) {
+		if (memcmp(a + offset, b + offset, 4))
+			return false;
+	}
+	return true;
+}
+
 /* rows and columns count 8x8 blocks. The packed layout stores four bytes per
  * block row of a column, so eight columns of one block row span 32 * rows
  * bytes; 400x240 is 30 rows and 50 columns, 200x120 is 15 and 25. */
@@ -864,16 +902,53 @@ static size_t encode_gray4(const uint8_t *packed, uint32_t *scratch,
 	unsigned uniform_ahead[31] = {0};
 	if (packed && rows == 30 && columns == 50) {
 		for (unsigned i = rows; i > 0; --i)
-			uniform_ahead[i - 1] = uniform_ahead[i] +
-					       native_row_uniform(packed, i - 1);
+			uniform_ahead[i - 1] =
+			    uniform_ahead[i] +
+			    native_row_uniform(packed, i - 1);
 	}
 	size_t initial = gray_entropy_bytes(im) + (rows == 30 ? 4096 : 768);
 	size_t distributable = cap - initial - 2;
+	GrayNativeCache *cache =
+	    packed && rows == 30 && columns == 50 ? native_cache : NULL;
+	uint16_t offsets[31];
+	uint32_t full_rows = 0;
 	unsigned limited = 0, index = 0, flat = 0, reused = 0, hits = 0;
 	for (unsigned row = 0; row < rows; row++) {
 		if (keep_row && !keep_row(generation))
 			return 0;
 		unsigned saved = 4 * (columns - 1) * uniform_ahead[row + 1];
+		unsigned limited_before = limited;
+		if (cache) {
+			size_t start = im->pc.pOut - im->pOutput;
+			offsets[row] = (uint16_t)start;
+			if (cache->quality == quality &&
+			    (cache->full_rows & (1u << row))) {
+				size_t bytes =
+				    cache->offset[row + 1] - cache->offset[row];
+				/* The ceiling only rises within a row. Even the
+				 * most conservative pending-bit charge must fit
+				 * at its first MCU. */
+				size_t fair = initial + distributable *
+							    (index + 1) /
+							    blocks;
+				size_t hard = cap - 2 -
+					      6 * (blocks - index - 1) -
+					      2 * (rows - row);
+				if (start + bytes + 2 * sizeof(BIGUINT) <=
+					(fair < hard ? fair : hard) + saved &&
+				    native_row_matches(packed, cache->packed,
+						       row)) {
+					memcpy(im->pc.pOut,
+					       cache->jpeg + cache->offset[row],
+					       bytes);
+					im->pc.pOut += bytes;
+					index += columns;
+					hits += columns;
+					full_rows |= 1u << row;
+					continue;
+				}
+			}
+		}
 		unsigned local_row = row % LIVE_GRAY_BAND_ROWS;
 		if (read_band && !local_row) {
 			unsigned count = rows - row < LIVE_GRAY_BAND_ROWS
@@ -896,9 +971,9 @@ static size_t encode_gray4(const uint8_t *packed, uint32_t *scratch,
 				words = legacy;
 			}
 			const uint32_t t0 = gray_clock ? gray_clock() : 0;
-			unsigned count =
-			    gray_block(im, words, ac, read_band && gray_cache,
-				       &flat, &reused, &hits);
+			unsigned count = gray_block(
+			    im, words, ac, cache ? &cache->blocks[index] : NULL,
+			    read_band && gray_cache, &flat, &reused, &hits);
 			const uint32_t t1 = gray_clock ? gray_clock() : 0;
 			PIL_CODE before = im->pc;
 			int predictor = im->iDCPred0;
@@ -939,11 +1014,21 @@ static size_t encode_gray4(const uint8_t *packed, uint32_t *scratch,
 		*im->pc.pOut++ = 0xff;
 		*im->pc.pOut++ = (uint8_t)(0xd0 + (row & 7));
 		im->iDCPred0 = 0;
+		if (limited == limited_before)
+			full_rows |= 1u << row;
 	}
 	im->iDataSize = (int)(im->pc.pOut - im->pOutput);
 	int n = JPEGEncodeEnd(im);
 	if (n <= 0 || (size_t)n > cap)
 		return 0;
+	if (cache) {
+		offsets[30] = (uint16_t)(n - 2);
+		memcpy(cache->jpeg, im->pOutput, (size_t)n);
+		memcpy(cache->packed, packed, LIVE_GRAY_FRAME_BYTES);
+		memcpy(cache->offset, offsets, sizeof offsets);
+		cache->full_rows = full_rows;
+		cache->quality = quality;
+	}
 	if (!direct)
 		memcpy(out, state->staging, (size_t)n);
 	*limited_blocks = limited;
