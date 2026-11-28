@@ -284,8 +284,8 @@ struct gray_group {
 	unsigned columns;
 };
 
-/* A DMA group must hold whole sample pairs so the quarter reader never has
- * to split a pair across two transfers. */
+/* A DMA group holds whole column pairs so the group converter never has to
+ * split one across two transfers. */
 static unsigned even_columns(unsigned columns)
 {
 	return columns > 2u ? columns & ~1u : 2u;
@@ -293,9 +293,8 @@ static unsigned even_columns(unsigned columns)
 
 /*
  * Copy the top screen in column groups and pack four-bit luma straight from
- * the copied pixels. Only one pixel in four is sampled, so the conversion is
- * a quarter of the frame; the DMA still moves complete columns because they
- * are contiguous.
+ * the copied pixels. The DMA moves complete columns because they are
+ * contiguous; the conversion then runs on cached memory.
  */
 static bool native_dma_frame(u8 *dst, u32 addr, u32 span, u32 format,
 			     u32 row_bytes, u32 pitch, unsigned columns,
@@ -362,8 +361,7 @@ static bool native_dma_frame(u8 *dst, u32 addr, u32 span, u32 format,
 			}
 		}
 		u64 sample = svcGetSystemTick();
-		fb_to_gray4_quarter(dst + (x / 2) * 60, g->pixels, format,
-				    pitch, n / 2, false);
+		fb_to_gray4_native(dst + x * 120, g->pixels, format, n, pitch);
 		*sample_ticks += svcGetSystemTick() - sample;
 		x += n;
 	}
@@ -380,35 +378,36 @@ static bool native_dma_frame(u8 *dst, u32 addr, u32 span, u32 format,
 }
 
 /*
- * Read a mapped framebuffer in place. Only the sampled pixels are touched: a
- * quarter frame is 72 KB, which the VRAM bridge serves in about 6 ms, while
- * copying the whole 288 KB through DMA costs the same bus time.
+ * Read a mapped framebuffer in place. Every byte load from VRAM is its own
+ * bus transaction, so the BGR8 reader stages each column with 64-bit loads
+ * before converting it; other formats fall back to the generic reader.
  */
 static bool native_direct_frame(u8 *dst, u32 address, u32 format, u32 pitch,
 				u32 generation, bool (*current)(u32))
 {
 	const u8 *src = (const u8 *)(VRAM_MAPPED + (address - VRAM_PHYS));
 
-	/* Eight output columns per check, sixteen source columns: at most
-	 * 11 KiB of VRAM between cancellation points. */
-	for (unsigned x = 0; x < 200; x += 8) {
+	/* Eight LCD columns per check: about 11 KiB of VRAM in flight. */
+	for (unsigned x = 0; x < 400; x += 8) {
 		if (!current(generation))
 			return false;
-		unsigned n = 200 - x < 8 ? 200 - x : 8;
-		/* Mapped VRAM: every byte load is a separate bus transaction,
-		 * so the reader stages each column. */
-		fb_to_gray4_quarter(dst + x * 60, src + 2 * x * pitch, format,
-				    pitch, n, true);
+		unsigned n = 400 - x < 8 ? 400 - x : 8;
+		if ((format & 7u) == FB_BGR8)
+			fb_bgr8_gray4_native_staged(dst + x * 120,
+						    src + x * pitch, pitch, n);
+		else
+			fb_to_gray4_native(dst + x * 120, src + x * pitch,
+					   format, n, pitch);
 	}
 	return true;
 }
 
 /*
- * Reader for the native top screen: every second pixel in both directions,
- * one four-bit luma sample each, 60 bytes per column with the smaller row in
- * the low nibble. An FCRAM framebuffer is copied in groups by DMA; mapped
- * VRAM is read in place. Cancellation (HOME, stop, format change) aborts the
- * frame instead of publishing a torn one.
+ * Reader for the native top screen: 400x240 four-bit luma, 120 bytes per
+ * column with the lower row of each pair in the low nibble. An FCRAM
+ * framebuffer is copied in groups by DMA; mapped VRAM is read in place.
+ * Cancellation (HOME, stop, format change) aborts the frame instead of
+ * publishing a torn one.
  */
 bool small_capture_gray_top(u8 *gray, u32 generation, bool (*current)(u32),
 			    bool *vram)

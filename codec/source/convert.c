@@ -289,6 +289,28 @@ static inline void gray_bgr_column(uint8_t *d, const uint8_t *s, int native)
 	}
 }
 
+/*
+ * Full-resolution packed luma from a mapped VRAM framebuffer: stage each
+ * column with 64-bit loads and convert it from the cache. Reading the frame
+ * in place issues one bus transaction per byte (~70 cycles), which is what
+ * held the console at 18 FPS.
+ */
+void fb_bgr8_gray4_native_staged(uint8_t *dst, const uint8_t *src,
+				 uint32_t pitch, uint32_t cols)
+{
+	uint8_t column[240 * 3];
+
+	for (unsigned c = 0; c < cols; ++c, dst += 120, src += pitch) {
+		for (unsigned i = 0; i < sizeof column; i += sizeof(uint64_t)) {
+			uint64_t word;
+
+			memcpy(&word, src + i, sizeof word);
+			memcpy(column + i, &word, sizeof word);
+		}
+		gray_bgr_column(dst, column, 1);
+	}
+}
+
 /* Framebuffer storage is little endian. Byte loads also allow a padded
  * column stride whose first pixel is unaligned. */
 static inline unsigned gray_word(const uint8_t *p)

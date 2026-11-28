@@ -67,6 +67,12 @@ void fb_bgr8_gray4_quarter(uint8_t *dst, const uint8_t *src, uint32_t pitch,
  * RGBA4 go through a byte-wise sampler; BGR8 keeps the fast loop. */
 void fb_to_gray4_quarter(uint8_t *dst, const uint8_t *src, uint32_t format,
 			 uint32_t pitch, uint32_t cols, bool uncached);
+/* Full 400x240 packed luma for a mapped VRAM framebuffer: stage each 720-byte
+ * column with 64-bit loads, then convert it from the cache. A byte load from
+ * VRAM is its own bus transaction, so reading in place costs six times the
+ * transactions per pixel. */
+void fb_bgr8_gray4_native_staged(uint8_t *dst, const uint8_t *src,
+				 uint32_t pitch, uint32_t cols);
 
 /* One column of `rows` pixels to RGB565 (step 1). Returns 0 for an unknown
  * format. */

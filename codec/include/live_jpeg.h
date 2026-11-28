@@ -4,7 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 #define LIVE_JPEG_MAX_BYTES 128000u
-#define LIVE_SMALL_JPEG_BYTES 16384u
+/* Old 3DS module buffers. The native frame pair needs 96 KB of capture
+ * storage, so the JPEG staging area shrank from 16 KiB; it still covers the
+ * 12848-byte output cap plus the 512-byte direct-output headroom. */
+#define LIVE_SMALL_JPEG_BYTES 14336u
 /* Old 3DS: one complete 200x120 single-component JPEG per frame.
  *
  * The console cannot encode the native 400x240 frame, read its framebuffer
@@ -18,14 +21,14 @@
  * 30 FPS, well inside the 600000 B/s cap, and the 12848-byte cap (eleven data
  * fragments plus two parity fragments) is never approached in practice. */
 #define LIVE_GRAY_QUARTER_BYTES (200u * 120u / 2u)
-/* Native frame size, still needed by the whole-frame reader that covers
- * framebuffer formats the quarter reader refuses and by the offline probe. */
+/* Native frame size: the Old 3DS streams the whole top screen again now that
+ * capture and encoding run on different cores. */
 #define LIVE_GRAY_FRAME_BYTES (400u * 240u / 2u)
-#define LIVE_GRAY_JPEG_TARGET_BYTES 6144u
+#define LIVE_GRAY_JPEG_TARGET_BYTES 9344u
 #define LIVE_GRAY_JPEG_MAX_BYTES 12848u
 /* Automatic quality stops here: the four-bit source has 16 levels, and a
  * higher setting only spends bits on the DCT of those steps. */
-#define LIVE_GRAY_QUALITY_MAX 80u
+#define LIVE_GRAY_QUALITY_MAX 55u
 /* Native 400x240 LCD columns, low nibble first from the bottom of the LCD.
  * Writes a complete single-component JPEG. One Old 3DS capture worker owns
  * this encoder. Failed/cancelled output is not published. limited_blocks

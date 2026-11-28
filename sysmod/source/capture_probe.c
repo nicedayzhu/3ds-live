@@ -17,7 +17,7 @@ struct sample {
 	u8 outcome, on_time, vram;
 };
 struct probe_data {
-	u8 pixels[LIVE_GRAY_QUARTER_BYTES];
+	u8 pixels[LIVE_GRAY_FRAME_BYTES];
 	struct sample samples[SLOTS];
 };
 #define PROBE_BYTES ((sizeof(struct probe_data) + 4095u) & ~4095u)
@@ -84,7 +84,7 @@ static unsigned measure(u64 *elapsed)
 		if (!ok)
 			continue;
 		s->outcome = !have_previous ? FIRST
-			     : memcmp(dest, previous, LIVE_GRAY_QUARTER_BYTES)
+			     : memcmp(dest, previous, LIVE_GRAY_FRAME_BYTES)
 				 ? CHANGED
 				 : SAME;
 		have_previous = true;

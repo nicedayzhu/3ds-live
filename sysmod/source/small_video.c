@@ -29,8 +29,8 @@
  * storage at different times.
  */
 _Alignas(LZ4_stream_t) u8 small_pixels[SMALL_TOP_SLOTS];
-_Static_assert(sizeof small_pixels >= 2 * LIVE_GRAY_QUARTER_BYTES,
-	       "the capture ring holds two quarter frames");
+_Static_assert(sizeof small_pixels >= 2 * LIVE_GRAY_FRAME_BYTES,
+	       "the capture ring holds two native frames");
 _Static_assert(sizeof stream.buffers.encoded[0] >= LIVE_GRAY_JPEG_MAX_BYTES &&
 		   sizeof stream.buffers.pending_bytes >=
 		       LIVE_GRAY_JPEG_MAX_BYTES &&
@@ -69,7 +69,7 @@ static bool encoder_stopping;
 
 static u8 *gray_slot(unsigned index)
 {
-	return small_pixels + (index % 2) * LIVE_GRAY_QUARTER_BYTES;
+	return small_pixels + (index % 2) * LIVE_GRAY_FRAME_BYTES;
 }
 
 static struct capture_stage_point stage_point(void)
@@ -242,9 +242,9 @@ static void encode_job(const struct gray_job *job, const u8 *pixels)
 	u32 sends = video_send_count();
 	u64 encode_begin = svcGetSystemTick();
 	unsigned limited = 0;
-	u32 size = live_jpeg_encode_gray4_quarter(pixels, q, out, MAX_JPEG,
-						  small_capture_current,
-						  job->generation, &limited);
+	u32 size = live_jpeg_encode_gray4(pixels, q, out, MAX_JPEG,
+					  small_capture_current,
+					  job->generation, &limited);
 	u64 done = svcGetSystemTick();
 	u32 jpeg_us = elapsed_us(encode_begin, done);
 	record_gray_encode_split();
