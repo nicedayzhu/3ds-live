@@ -13,6 +13,7 @@
 #include <onnxruntime_cxx_api.h>
 #include <dml_provider_factory.h>
 #include "live_jpeg_wire.h"
+#include "live_wire.h"
 extern "C" {
 #include "live_codec.h"
 #include "live_gray.h"
@@ -78,16 +79,16 @@ QImage decode(const QByteArray &wire, int w) {
         return image.scaled(400, 240, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
                     .convertToFormat(QImage::Format_RGB888);
     }
-    const bool nativeGray = wire.startsWith("LTG2");
-    if (nativeGray || wire.startsWith("LTG1")) {
+    const bool nativeGray = wire.startsWith(LIVE_TAG_GRAY_TILE_NATIVE);
+    if (nativeGray || wire.startsWith(LIVE_TAG_GRAY_TILE_SMOOTH)) {
         if (w != 400 || wire.size() != (nativeGray ? LIVE_GRAY_NATIVE_BYTES : LIVE_GRAY_TOP_BYTES)) return {};
         QImage image(400, 240, QImage::Format_RGB888);
         if (image.isNull() || live_decode_gray_top(reinterpret_cast<const uchar *>(wire.constData()), wire.size(),
                                                    image.bits(), image.sizeInBytes()) < 1) return {};
         return nativeGray ? image : reconstructGrayEdges(image);
     }
-    const bool packedTile = wire.startsWith("LTCZ");
-    if (packedTile || wire.startsWith("LTC1")) {
+    const bool packedTile = wire.startsWith(LIVE_TAG_TILE_PACKED);
+    if (packedTile || wire.startsWith(LIVE_TAG_TILE_RAW)) {
         QByteArray restored;
         if (packedTile) {
             if (w != 400) return {};
@@ -105,7 +106,7 @@ QImage decode(const QByteArray &wire, int w) {
                    : QImage();
     }
     QByteArray jpeg = wire;
-    const bool compact = wire.startsWith("R8J1");
+    const bool compact = wire.startsWith(LIVE_TAG_COMPACT_JPEG);
     if (compact) {
         int q = uchar(wire[5]);
         if (wire[4] != LIVE_JPEG_WIRE_LAYOUT || q < 1 || q > 95 ||

@@ -3,6 +3,7 @@
 #include "live_pair.h"
 #include "live_tile_wire.h"
 #include "live_gray.h"
+#include "live_wire.h"
 #include "wlan_stream.h"
 #include <QNetworkDatagram>
 #include <QNetworkInterface>
@@ -82,7 +83,7 @@ const QList<int> &rates() {
 }
 static int locateHandheld(QUdpSocket &socket, quint16 discoveryPort, const QHostAddress &pinned,
                           const QHostAddress &hint) {
-    static const auto probe = message("3DLP", {1});
+    static const auto probe = message(LIVE_TAG_DISCOVERY_INVITE, {1});
     if (!pinned.isNull())
         return socket.writeDatagram(probe, pinned, discoveryPort) == probe.size();
 
@@ -293,13 +294,13 @@ void Receiver::run() {
     assembler.onReference = [&](std::optional<quint32> reference) {
         if (current && remote && assembler.rowReuse) {
             lastRowReply = clockUs();
-            socket.writeDatagram(message("R17A", {*current, reference ? 1u : 0u, reference.value_or(0)}), peer, remote);
+            socket.writeDatagram(message(LIVE_TAG_ROW_ACK, {*current, reference ? 1u : 0u, reference.value_or(0)}), peer, remote);
         }
     };
     auto requestWide = [&](qint64 now) {
         if (!allowGrayWide || lastGrayFrame <= lastWideRequest || now - lastGrayFrame >= 1000000 ||
             (lastWideRequest && now - lastWideRequest < 1000000)) return;
-        const auto ack = message("R28A", {*current, LIVE_GRAY_WIDE_CAPABILITY});
+        const auto ack = message(LIVE_TAG_GRAY_ACK, {*current, LIVE_GRAY_WIDE_CAPABILITY});
         if (socket.writeDatagram(ack, peer, remote) == ack.size()) lastWideRequest = now;
     };
     auto replyEnabled = [&](const char *tag, qint64 &sentAt) {
@@ -307,9 +308,9 @@ void Receiver::run() {
         socket.writeDatagram(message(tag, {*current, 1}), peer, remote);
         // Older senders accept only the original ACK. Ask newer R28 senders
         // to advertise the optional cadence without changing the active FPS.
-        if (qstrcmp(tag, "R28A") == 0 && mask == int(live_fps_flag(LIVE_OLD_FPS)))
+        if (qstrcmp(tag, LIVE_TAG_GRAY_ACK) == 0 && mask == int(live_fps_flag(LIVE_OLD_FPS)))
             socket.writeDatagram(message(tag, {*current, LIVE_OLD_EXPERIMENTAL_FPS}), peer, remote);
-        if (qstrcmp(tag, "R28A") == 0) requestWide(sentAt);
+        if (qstrcmp(tag, LIVE_TAG_GRAY_ACK) == 0) requestWide(sentAt);
     };
     // Seed the handheld's monotonic feedback baseline, then confirm the first
     // actual completed frame without waiting for the 1 Hz statistics report.
@@ -319,7 +320,7 @@ void Receiver::run() {
         const auto ms = quint32(now / 1000);
         if (!current || !remote || lastFeedbackMs == ms) return false;
         const auto &c = assembler.counts;
-        auto b = message("R3FB", {*current, ms, quint32(c.packets), quint32(c.complete * 2),
+        auto b = message(LIVE_TAG_FEEDBACK, {*current, ms, quint32(c.packets), quint32(c.complete * 2),
                                   quint32(c.incomplete * 2), quint32(lagMs)});
         if (socket.writeDatagram(b, peer, remote) != b.size()) return false;
         lastFeedbackMs = ms;
@@ -327,7 +328,7 @@ void Receiver::run() {
     };
     assembler.onRepair = [&](quint32 seq, quint32 pts, const QByteArray &indices) {
         if (!current || !remote || endedSession.load() >= 0 || !assembler.repairLimit) return false;
-        auto nack = message("R19N", {*current, seq, pts, quint32(indices.size())}) + indices;
+        auto nack = message(LIVE_TAG_REPAIR_NACK, {*current, seq, pts, quint32(indices.size())}) + indices;
         return socket.writeDatagram(nack, peer, remote) == nack.size();
     };
     std::optional<Pair> ready;
@@ -383,7 +384,7 @@ void Receiver::run() {
                     topOnly = true;
                 }
             } else if (wire.size() >= LIVE_JPEG_WIRE_HEADER_SIZE + 3 &&
-                       wire.startsWith("R8J1") && wire[4] == LIVE_JPEG_WIRE_LAYOUT &&
+                       wire.startsWith(LIVE_TAG_COMPACT_JPEG) && wire[4] == LIVE_JPEG_WIRE_LAYOUT &&
                        qFromLittleEndian<quint16>(wire.constData() + 6) == (i ? 320 : 400) &&
                        wire.endsWith("\xff\xd9")) {
                 const int quality = uchar(wire[5]);
@@ -406,17 +407,17 @@ void Receiver::run() {
                     ++compactScreens;
                 }
             }
-            if (i == 0 && wire.startsWith("LTCZ") && wire.size() <= LIVE_TILE_PACK_LIMIT) {
+            if (i == 0 && wire.startsWith(LIVE_TAG_TILE_PACKED) && wire.size() <= LIVE_TILE_PACK_LIMIT) {
                 ++tilePackedFrames;
                 tileSavedBytes += LIVE_TOP_TILE_BYTES - wire.size();
                 const auto chunks = live_data_packets(quint32(wire.size()));
                 tileSavedPackets += live_data_packets(LIVE_TOP_TILE_BYTES) + LIVE_PARITY -
                                     chunks - live_parity_packets(chunks, LIVE_PARITY);
-            } else if (i == 0 && wire.startsWith("LTC1") && wire.size() == LIVE_TOP_TILE_BYTES) {
+            } else if (i == 0 && wire.startsWith(LIVE_TAG_TILE_RAW) && wire.size() == LIVE_TOP_TILE_BYTES) {
                 ++tileRawFrames;
-            } else if (i == 0 && wire.startsWith("LTG1") && wire.size() == LIVE_GRAY_TOP_BYTES) {
+            } else if (i == 0 && wire.startsWith(LIVE_TAG_GRAY_TILE_SMOOTH) && wire.size() == LIVE_GRAY_TOP_BYTES) {
                 ++tileGraySmoothFrames;
-            } else if (i == 0 && wire.startsWith("LTG2") && wire.size() == LIVE_GRAY_NATIVE_BYTES) {
+            } else if (i == 0 && wire.startsWith(LIVE_TAG_GRAY_TILE_NATIVE) && wire.size() == LIVE_GRAY_NATIVE_BYTES) {
                 ++tileGrayNativeFrames;
             }
             if (i == 1 && update.bottomPts) {
@@ -489,7 +490,7 @@ void Receiver::run() {
             const QByteArrayView b(buffer.data(), size);
             const auto magic = b.first(4);
             const auto now = clockUs();
-            if (magic == "R33E") {
+            if (magic == LIVE_TAG_STREAM_END) {
                 if (size == 12 && current && word(b, 0) == *current && word(b, 1) == 1 &&
                     ip == peer && senderPort == remote && endedSession.load() < 0) {
                     deliver();
@@ -503,11 +504,11 @@ void Receiver::run() {
             const bool reserved = now < discoveryUntil;
             if (reserved && (ip != discovered || senderPort != discoveryPort))
                 continue;
-            if (magic == "3DLS") {
+            if (magic == LIVE_TAG_DISCOVERY_PROBE) {
                 if (size != 12 || retired.contains(word(b, 0)) ||
                     (current && now - lastSeen < 4000000 && (ip != peer || (remote && senderPort != remote))))
                     continue;
-                const auto ack = message("3DLA", {word(b, 0), word(b, 1)});
+                const auto ack = message(LIVE_TAG_DISCOVERY_ANSWER, {word(b, 0), word(b, 1)});
                 if (socket.writeDatagram(ack, ip, senderPort) == ack.size()) {
                     discovered = ip;
                     discoveryPort = senderPort;
@@ -518,16 +519,16 @@ void Receiver::run() {
             }
             if (reserved && word(b, 0) != discoverySession)
                 continue;
-            if (magic == "R21S" || magic == "R21T") {
+            if (magic == LIVE_TAG_PACING_OFFER || magic == LIVE_TAG_PACING_REPORT) {
                 if (!current || word(b,0) != *current || ip != peer || senderPort != remote ||
                     !latestStatusMs || now - device.value("device_status_us").toInteger() > SenderWireRate::expiryUs)
                     continue;
-                if (magic == "R21S") {
+                if (magic == LIVE_TAG_PACING_OFFER) {
                     if (b.size() != 16 || word(b,1) != 1 || word(b,2) > 1) continue;
                     pacingMode = int(word(b,2));
                     lastPacingStatusUs = now;
                     if (requestedPacing && *requestedPacing != *pacingMode)
-                        socket.writeDatagram(message("R21C", {*current, 1, quint32(*requestedPacing)}), peer, remote);
+                        socket.writeDatagram(message(LIVE_TAG_PACING_CONFIG, {*current, 1, quint32(*requestedPacing)}), peer, remote);
                 } else {
                     if (b.size() != 192 || word(b,2) > 1 || (word(b,9) & ~7u)) continue;
                     const auto elapsed = word(b,1);
@@ -541,7 +542,7 @@ void Receiver::run() {
                 bytes += size + 28;
                 continue;
             }
-            if (magic == "R19T") {
+            if (magic == LIVE_TAG_REPAIR_REPORT) {
                 if (b.size() != 44 || !current || word(b, 0) != *current || ip != peer || senderPort != remote ||
                     !latestStatusMs || now - device.value("device_status_us").toInteger() > SenderWireRate::expiryUs)
                     continue;
@@ -559,7 +560,7 @@ void Receiver::run() {
                 bytes += size + 28;
                 continue;
             }
-            if (magic == "R17T") {
+            if (magic == LIVE_TAG_ROW_REPORT) {
                 if (b.size() != 20 || !current || word(b, 0) != *current ||
                     ip != peer || senderPort != remote) continue;
                 const auto elapsed = word(b, 1);
@@ -575,40 +576,40 @@ void Receiver::run() {
                 bytes += size + 28;
                 continue;
             }
-            if (magic == "R25S" || magic == "R26S" || magic == "R27S" || magic == "R28S" || magic == "R31S" || magic == "R32S") {
+            if (magic == LIVE_TAG_PACKED_TILE_OFFER || magic == LIVE_TAG_SMOOTH_TILE_OFFER || magic == LIVE_TAG_NATIVE_TILE_OFFER || magic == LIVE_TAG_GRAY_OFFER || magic == LIVE_TAG_GRAY_MID_OFFER || magic == LIVE_TAG_GRAY_FAST_OFFER) {
                 if (b.size() != 12 || !current || word(b, 0) != *current || ip != peer || senderPort != remote ||
                     now - lastSeen >= 2000000 || word(b, 1) != 1) continue;
-                if (magic != "R25S") {
-                    const char *offered = magic == "R32S" ? "R32A" : magic == "R31S" ? "R31A" :
-                                          magic == "R28S" ? "R28A" : magic == "R27S" ? "R27A" : "R26A";
+                if (magic != LIVE_TAG_PACKED_TILE_OFFER) {
+                    const char *offered = magic == LIVE_TAG_GRAY_FAST_OFFER ? LIVE_TAG_GRAY_FAST_ACK : magic == LIVE_TAG_GRAY_MID_OFFER ? LIVE_TAG_GRAY_MID_ACK :
+                                          magic == LIVE_TAG_GRAY_OFFER ? LIVE_TAG_GRAY_ACK : magic == LIVE_TAG_NATIVE_TILE_OFFER ? LIVE_TAG_NATIVE_TILE_ACK : LIVE_TAG_SMOOTH_TILE_ACK;
                     if (!grayAck || QLatin1String(offered) > QLatin1String(grayAck)) grayAck = offered;
                     replyEnabled(grayAck, lastGrayReply);
                 } else {
                     lastTileAdvert = now;
-                    replyEnabled("R25A", lastTileReply);
+                    replyEnabled(LIVE_TAG_PACKED_TILE_ACK, lastTileReply);
                 }
                 bytes += size + 28;
                 continue;
             }
-            if (magic == "R20S") {
+            if (magic == LIVE_TAG_DICT_OFFER) {
                 if (b.size() != 12 || !current || word(b, 0) != *current || ip != peer || senderPort != remote ||
                     now - lastSeen >= 2000000 || word(b, 1) != 1) continue;
                 assembler.dictionarySupported = true;
-                replyEnabled("R20A", lastDictionaryReply);
+                replyEnabled(LIVE_TAG_DICT_ACK, lastDictionaryReply);
                 bytes += size + 28;
                 continue;
             }
-            if (magic == "R19S") {
+            if (magic == LIVE_TAG_REPAIR_OFFER) {
                 if (b.size() != 16 || !current || word(b,0) != *current || ip != peer || senderPort != remote ||
                     now - lastSeen >= 2000000 || word(b,1) != 1 || word(b,2) == 0 || word(b,2) > MaxRepairFragments) continue;
                 assembler.repairLimit = int(word(b,2));
-                replyEnabled("R19A", lastRepairReply);
+                replyEnabled(LIVE_TAG_REPAIR_ACK, lastRepairReply);
                 bytes += size + 28;
                 continue;
             }
-            if (magic == "R19P" && (b.size() < 32 || !current || word(b,0) != *current ||
+            if (magic == LIVE_TAG_REPAIR_DATA && (b.size() < 32 || !current || word(b,0) != *current ||
                 ip != peer || senderPort != remote || !assembler.repairLimit)) continue;
-            if (magic == "R17S") {
+            if (magic == LIVE_TAG_ROW_OFFER) {
                 if (b.size() != 12 || !current || word(b, 0) != *current || ip != peer ||
                     senderPort != remote || now - lastSeen >= 2000000 || word(b, 1) != 1) continue;
                 assembler.rowReuse = true;
@@ -616,7 +617,7 @@ void Receiver::run() {
                 bytes += size + 28;
                 continue;
             }
-            if (magic == "R16Q") {
+            if (magic == LIVE_TAG_QUALITY_CAPABILITY) {
                 if (b.size() != 16 || !current || word(b, 0) != *current || ip != peer || senderPort != remote ||
                     word(b, 1) != 1 || word(b, 2) != LIVE_JPEG_EXTRA_QUALITY) continue;
                 if (!supportsQ70) lastConfig = 0;
@@ -624,7 +625,7 @@ void Receiver::run() {
                 bytes += size + 28;
                 continue;
             }
-            if (magic == "R16S") {
+            if (magic == LIVE_TAG_QUALITY_OFFER) {
                 if (b.size() != 20 || !current || word(b, 0) != *current || ip != peer || senderPort != remote ||
                     word(b, 1) != 1 || !isSourceJpegQuality(word(b, 2)) ||
                     (qualityStatusMs && qint32(word(b, 3) - *qualityStatusMs) <= 0)) continue;
@@ -638,7 +639,7 @@ void Receiver::run() {
                 bytes += size + 28;
                 continue;
             }
-            if (magic == "R15S") {
+            if (magic == LIVE_TAG_TOP_TILE_OFFER) {
                 if (b.size() != 20 || !current || word(b, 0) != *current || ip != peer || senderPort != remote ||
                     word(b, 1) != 1 || !(word(b, 2) & 1u) || word(b, 3) > 1) continue;
                 splitSupported = true;
@@ -646,7 +647,7 @@ void Receiver::run() {
                 bytes += size + 28;
                 continue;
             }
-            if (magic == "R13S") {
+            if (magic == LIVE_TAG_DIAGNOSTICS) {
                 if (b.size() != 68 || !current || word(b, 0) != *current || ip != peer || senderPort != remote)
                     continue;
                 static constexpr const char *fields[] = {"captured_top","captured_bottom","changed_top","changed_bottom",
@@ -670,18 +671,18 @@ void Receiver::run() {
                 bytes += size + 28;
                 continue;
             }
-            bool audio = magic == "R9A1", status = magic == "R3ST" || magic == "R9ST" || magic == "R7ST";
-            if (status && b.size() != (magic == "R9ST" ? 108 : magic == "R7ST" ? 76 : 68))
+            bool audio = magic == LIVE_TAG_AUDIO, status = magic == LIVE_TAG_STATUS_LEGACY || magic == LIVE_TAG_STATUS_AUDIO || magic == LIVE_TAG_STATUS;
+            if (status && b.size() != (magic == LIVE_TAG_STATUS_AUDIO ? 108 : magic == LIVE_TAG_STATUS ? 76 : 68))
                 continue;
-            const bool wide = magic == "R28W" || magic == "R28Y";
+            const bool wide = magic == LIVE_TAG_GRAY_WIDE_DATA || magic == LIVE_TAG_GRAY_WIDE_PARITY;
             if (wide && (!lastWideRequest || now - lastWideRequest >= LIVE_GRAY_WIDE_LEASE_SECONDS * 1000000 || !current ||
                          word(b, 0) != *current || ip != peer || senderPort != remote || size > LIVE_GRAY_WIDE_DATAGRAM_BYTES))
                 continue;
             if (!status && !audio &&
-                (b.size() < 32 || !(magic == "R10P" || magic == "R10F" || magic == "R19P" || magic == "R3P2" || magic == "R3F2" ||
-                                    magic == "R3LP" || magic == "R15P" || magic == "R15F" ||
-                                    magic == "R26P" || magic == "R26F" || magic == "R27P" || magic == "R27F" ||
-                                    magic == "R28P" || magic == "R28F" || wide || magic == "R31P" || magic == "R31F" || magic == "R32P" || magic == "R32F")))
+                (b.size() < 32 || !(magic == LIVE_TAG_PAIR_DATA || magic == LIVE_TAG_PAIR_PARITY || magic == LIVE_TAG_REPAIR_DATA || magic == LIVE_TAG_SINGLE_DATA || magic == LIVE_TAG_SINGLE_PARITY ||
+                                    magic == LIVE_TAG_LEGACY_PAIR_DATA || magic == LIVE_TAG_TOP_TILE_DATA || magic == LIVE_TAG_TOP_TILE_PARITY ||
+                                    magic == LIVE_TAG_SMOOTH_TILE_DATA || magic == LIVE_TAG_SMOOTH_TILE_PARITY || magic == LIVE_TAG_NATIVE_TILE_DATA || magic == LIVE_TAG_NATIVE_TILE_PARITY ||
+                                    magic == LIVE_TAG_GRAY_DATA || magic == LIVE_TAG_GRAY_PARITY || wide || magic == LIVE_TAG_GRAY_MID_DATA || magic == LIVE_TAG_GRAY_MID_PARITY || magic == LIVE_TAG_GRAY_FAST_DATA || magic == LIVE_TAG_GRAY_FAST_PARITY)))
                 continue;
             if (status) {
                 const auto fps = word(b, 4), capability = b.size() >= 76 ? word(b, 16) : 1000000u;
@@ -858,7 +859,7 @@ void Receiver::run() {
                 const auto completed = assembler.feed(b, now);
                 if (completed && completed->nativeGrayJpeg) {
                     lastGrayFrame = now;
-                    if (grayAck && qstrcmp(grayAck, "R28A") == 0) requestWide(now);
+                    if (grayAck && qstrcmp(grayAck, LIVE_TAG_GRAY_ACK) == 0) requestWide(now);
                 }
             }
         }
@@ -874,18 +875,18 @@ void Receiver::run() {
         if (current && remote && now - lastSeen < 2000000) {
             auto due = [&](qint64 sentAt) { return lastSeen > sentAt && now - sentAt >= 1000000; };
             if (lastTileAdvert && now - lastTileAdvert < 2000000 && due(lastTileReply))
-                replyEnabled("R25A", lastTileReply);
+                replyEnabled(LIVE_TAG_PACKED_TILE_ACK, lastTileReply);
             // Partial fades can lose every capability offer for seconds while media still arrives.
             if (grayAck && due(lastGrayReply))
                 replyEnabled(grayAck, lastGrayReply);
             if (mask == int(live_fps_flag(15)) && due(lastHalfJpegReply))
-                replyEnabled("R24A", lastHalfJpegReply);
+                replyEnabled(LIVE_TAG_HALF_JPEG_ACK, lastHalfJpegReply);
             if (assembler.rowReuse && due(lastRowReply))
                 assembler.onReference(assembler.acknowledgedReference());
             if (assembler.repairLimit && due(lastRepairReply))
-                replyEnabled("R19A", lastRepairReply);
+                replyEnabled(LIVE_TAG_REPAIR_ACK, lastRepairReply);
             if (assembler.dictionarySupported && due(lastDictionaryReply))
-                replyEnabled("R20A", lastDictionaryReply);
+                replyEnabled(LIVE_TAG_DICT_ACK, lastDictionaryReply);
         }
         if (handheldDiscoveryPort && now >= nextLocate && now >= discoveryUntil &&
             (!lastSeen || now - lastSeen >= 4000000)) {
@@ -922,17 +923,17 @@ void Receiver::run() {
              config.mask != lastSentMask)) {
             if (++request == 0)
                 ++request;
-            socket.writeDatagram(message("R23C", {*current, quint32(requested.mask)}), peer, remote);
+            socket.writeDatagram(message(LIVE_TAG_SCREEN_MASK, {*current, quint32(requested.mask)}), peer, remote);
             lastSentMask = config.mask;
             if (deviceQuality) {
-                socket.writeDatagram(message("R16C", {*current, request, quint32(freq), quint32(effective),
+                socket.writeDatagram(message(LIVE_TAG_CONFIG_QUALITY, {*current, request, quint32(freq), quint32(effective),
                                                       1u, quint32(wireQuality), quint32(requested.mask)}), peer, remote);
             } else if (splitSupported) {
-                socket.writeDatagram(message("R15C", {*current, request, quint32(freq), quint32(effective),
+                socket.writeDatagram(message(LIVE_TAG_CONFIG_SPLIT, {*current, request, quint32(freq), quint32(effective),
                                                      0u}), peer, remote);
             } else {
-                socket.writeDatagram(message("R6CF", {*current, request, quint32(freq), quint32(effective)}), peer, remote);
-                socket.writeDatagram(message("R10C", {*current, request, quint32(freq), quint32(effective), 1}), peer, remote);
+                socket.writeDatagram(message(LIVE_TAG_CONFIG_LEGACY, {*current, request, quint32(freq), quint32(effective)}), peer, remote);
+                socket.writeDatagram(message(LIVE_TAG_CONFIG_BUDGET, {*current, request, quint32(freq), quint32(effective), 1}), peer, remote);
             }
             lastConfig = now;
             lastMaskSentUs = now;
@@ -941,7 +942,7 @@ void Receiver::run() {
         // handheld finished its handshake must be repeated, otherwise a single-
         // screen selection silently falls back to dual-screen on the sender.
         if (remote && current && now - lastMaskSentUs > 1000000 && now - lastSeen < 2000000) {
-            socket.writeDatagram(message("R23C", {*current, quint32(requested.mask)}), peer, remote);
+            socket.writeDatagram(message(LIVE_TAG_SCREEN_MASK, {*current, quint32(requested.mask)}), peer, remote);
             lastMaskSentUs = now;
             lastSentMask = config.mask;
         }
