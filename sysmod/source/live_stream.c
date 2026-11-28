@@ -466,7 +466,8 @@ static int stream_open_resources(void *(*allocate)(u32 bytes))
 	}
 	stream.runtime.soc_ready = true;
 #ifdef LIVE_SMALL_MEMORY
-	stream.runtime.encoder_cores[0] = stream.runtime.encoder_cores[1] = 1;
+	stream.runtime.encoder_cores[0] = 0;
+	stream.runtime.encoder_cores[1] = 1;
 #else
 	/* DMA buffers are mapped later when the LCD modes become known.
 	 * Leave room for both at maximum stride before taking any

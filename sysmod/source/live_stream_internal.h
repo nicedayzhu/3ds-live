@@ -68,8 +68,8 @@ struct stream_counters {
 struct stream_settings {
 	/*
 	 * Old 3DS runs one capture worker on core 1 instead of the New 3DS
-	 * encoder pair. It streams a 200x120 box-filtered top screen as a
-	 * single-component JPEG at 30 FPS, so every pair-shaped setting
+	 * encoder pair. It streams the native 400x240 top screen as a
+	 * single-component JPEG at 15 FPS, so every pair-shaped setting
 	 * (dual panels, row reuse, R20, repair, audio) is forced off.
 	 */
 	bool old_model;
@@ -92,19 +92,14 @@ struct stream_buffers {
 	LiveJpegSource *raw_sources[2];
 	LiveJpegFrame *raw_working[2];
 	size_t raw_bytes[2];
-	union {
-		_Alignas(LZ4_stream_t) u8 encoded[2][MAX_JPEG];
-#ifdef LIVE_SMALL_MEMORY
-		/* During gray capture the encoder is idle and both output
-		 * banks can stage a DMA transfer. */
-		u8 gray_dma_scratch[2 * MAX_JPEG];
-		/* Banded capture uses bank 0 as aligned gray words and writes
-		 * its JPEG to bank 1. The sender owns separate storage. */
-		u32 gray_band_words[MAX_JPEG / sizeof(u32)];
-#endif
-	};
+	_Alignas(LZ4_stream_t) u8 encoded[2][MAX_JPEG];
 	u8 pending_bytes[2 * MAX_JPEG];
+#ifdef LIVE_SMALL_MEMORY
+	/* The old-model sender has exactly one upper-panel JPEG in flight. */
+	u8 send_arena[MAX_JPEG];
+#else
 	u8 send_arena[2 * MAX_JPEG];
+#endif
 };
 
 struct stream_runtime {

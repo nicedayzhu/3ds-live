@@ -13,13 +13,13 @@
 #include <stdint.h>
 
 /*
- * Old 3DS streams a 200x120 box-filtered copy of the top screen as a
- * single-component JPEG that the receiver doubles to 400x240. One frame is
- * roughly 3-6 KiB, so the module targets 30 FPS within 600000 B/s of IPv4
- * traffic. Both values are caps, not promises: the capture worker lowers
- * JPEG quality before it misses the budget.
+ * Old 3DS captures all 400x240 top-screen pixels at four bits per
+ * sample and sends each frame as a single-component JPEG. It schedules
+ * one capture every 1/15 second. The rate limit covers IPv4 traffic
+ * including parity and headers. Encoder and network counters report
+ * the frame rates achieved on the device and at the receiver.
  */
-#define LIVE_OLD_FPS 30u
+#define LIVE_OLD_FPS 15u
 #define LIVE_OLD_MAX_RATE 600000u
 
 #define LIVE_CONFIG_PATH "sdmc:/3ds/3ds-live/live.ini"

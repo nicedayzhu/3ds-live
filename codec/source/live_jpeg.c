@@ -798,6 +798,22 @@ static size_t gray_entropy_bytes(const JPEGE_IMAGE *im)
 	       2u * (((unsigned)im->pc.iLen + 7u) / 8u);
 }
 
+/* A uniform MCU row needs a full DC difference only in its first block.
+ * Each subsequent zero difference and EOB uses six bits (two bytes even
+ * with worst-case stuffing). Look ahead only in an owned native frame. */
+static bool native_row_uniform(const uint8_t *packed, unsigned row)
+{
+	const uint8_t *p = packed + (29 - row) * 4;
+	uint32_t solid = (uint32_t)(p[0] & 15) * 0x11111111u;
+	for (unsigned x = 0; x < 400; x++) {
+		uint32_t word;
+		memcpy(&word, p + x * 120, sizeof word);
+		if (word != solid)
+			return false;
+	}
+	return true;
+}
+
 /* rows and columns count 8x8 blocks. The packed layout stores four bytes per
  * block row of a column, so eight columns of one block row span 32 * rows
  * bytes; 400x240 is 30 rows and 50 columns, 200x120 is 15 and 25. */
@@ -845,12 +861,19 @@ static size_t encode_gray4(const uint8_t *packed, uint32_t *scratch,
 		gray_rows_ready = true;
 	}
 	gray_prepare_quant(im, quality);
-	size_t initial = gray_entropy_bytes(im) + 768;
+	unsigned uniform_ahead[31] = {0};
+	if (packed && rows == 30 && columns == 50) {
+		for (unsigned i = rows; i > 0; --i)
+			uniform_ahead[i - 1] = uniform_ahead[i] +
+					       native_row_uniform(packed, i - 1);
+	}
+	size_t initial = gray_entropy_bytes(im) + (rows == 30 ? 4096 : 768);
 	size_t distributable = cap - initial - 2;
 	unsigned limited = 0, index = 0, flat = 0, reused = 0, hits = 0;
 	for (unsigned row = 0; row < rows; row++) {
 		if (keep_row && !keep_row(generation))
 			return 0;
+		unsigned saved = 4 * (columns - 1) * uniform_ahead[row + 1];
 		unsigned local_row = row % LIVE_GRAY_BAND_ROWS;
 		if (read_band && !local_row) {
 			unsigned count = rows - row < LIVE_GRAY_BAND_ROWS
@@ -888,7 +911,7 @@ static size_t encode_gray4(const uint8_t *packed, uint32_t *scratch,
 			    initial + distributable * ++index / blocks;
 			size_t hard =
 			    cap - 2 - 6 * (blocks - index) - 2 * (rows - row);
-			size_t ceiling = fair < hard ? fair : hard;
+			size_t ceiling = (fair < hard ? fair : hard) + saved;
 			if (count && gray_entropy_bytes(im) > ceiling) {
 				++limited;
 				/* Reuse this MCU's quantized coefficients.
@@ -939,8 +962,7 @@ size_t live_jpeg_encode_gray4(const uint8_t *packed, unsigned quality,
 			    keep_row, generation, limited_blocks, 30, 50);
 }
 
-/* Quarter-scale panel: 200x120 from box-filtered four-bit samples. This is
- * the only body the Old 3DS sends; the receiver doubles it to 400x240. */
+/* Legacy 200x120 panel from box-filtered four-bit samples. */
 size_t live_jpeg_encode_gray4_quarter(const uint8_t *packed, unsigned quality,
 				      uint8_t *out, size_t cap,
 				      bool (*keep_row)(uint32_t),

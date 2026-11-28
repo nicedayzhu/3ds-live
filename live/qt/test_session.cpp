@@ -433,7 +433,7 @@ static int checkTopTiles(int argc, char **argv) {
         haveAck(handheld, nativeAck);
     }
     if (!QTest::qWaitFor([&] { nativeStatus(); return haveAck(handheld, nativeAck); }, 1400)) return 32;
-    send(live::message("R7ST", {44,10,500000,500000,30,0,0,0,0,0,0,0,1,1,100,100,500000,1u<<30}));
+    send(live::message("R7ST", {44,10,500000,500000,15,0,0,0,0,0,0,0,1,1,100,100,500000,1u<<15}));
     send(live::message("R28S", {44,1}));
     if (!QTest::qWaitFor([&] { return haveAck(handheld, live::message("R28A",{44,1})); }, 1000)) return 33;
     QImage stripes(400, 240, QImage::Format_Grayscale8);
@@ -447,8 +447,8 @@ static int checkTopTiles(int argc, char **argv) {
     const int count = (payload.size() + live::Chunk - 1) / live::Chunk;
     if (count < 2) return 35;
     auto grayPacket = [&](const char *tag, int seq, int index, const QByteArray &data) {
-        send(live::message(tag, {44, quint32(seq), quint32(seq * 33333), quint32(payload.size()),
-                                 0, quint32(index), 30, 0}) + data);
+        send(live::message(tag, {44, quint32(seq), quint32(seq * 66667), quint32(payload.size()),
+                                 0, quint32(index), quint32(seq == 1 ? 15 : 30), 0}) + data);
     };
     for (int i = 2; i < count; ++i) grayPacket("R28P", 1, i, payload.mid(i * live::Chunk, live::Chunk));
     for (int i = 0; i < 2; ++i) {
@@ -461,7 +461,7 @@ static int checkTopTiles(int argc, char **argv) {
         const auto s = receiver.stats();
         return s["native_gray_jpeg_frames"].toInt() == 1 && s["native_gray_jpeg_bytes"].toInteger() == payload.size() &&
                s["native_gray_jpeg_max_bytes"].toInteger() == payload.size() && s["tile_gray_frames"].toInt() == 0 &&
-               s["top_received"].toInt() == 1 && s["capture_fps"].toInt() == 30 &&
+               s["top_received"].toInt() == 1 && s["capture_fps"].toInt() == 15 &&
                /* One native top panel: the player must not reserve a blank
                 * lower half on the canvas. */
                s["top_only"].toBool() == true;

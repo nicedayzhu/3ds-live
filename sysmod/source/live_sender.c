@@ -388,6 +388,12 @@ static void sender_send_frame(struct tx_frame *tx, PacketPacing *pacing,
 			stream.settings.fps,
 			live_av_video_rate(stream.settings.rate,
 					   stream.settings.audio_enabled));
+	if (split) {
+		/* Finish the single panel at the configured wire rate so the
+		 * next capture and the control burst have CPU time left. */
+		pacing->video.rate = stream.settings.rate;
+		pacing->video.peak = stream.settings.rate;
+	}
 #ifdef LIVE_FRAME_TIMING
 	u32 parityCount =
 	    shared ? live_parity_packets(dataCount, stripes_to_send)

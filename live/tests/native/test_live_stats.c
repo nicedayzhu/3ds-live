@@ -149,7 +149,7 @@ static void test_capture_sources(void)
 	assert(!strstr(text, "gray_dma_probe_0="));
 	assert(strstr(text, "gray_display_event_0=25231,660,10c\n"));
 	assert(strstr(text,
-		      "source_layout=gray4_200x120_point_vram_or_dma\n"));
+		      "source_layout=gray4_400x240_native\n"));
 }
 
 static void test_rejects_invalid_path(void)

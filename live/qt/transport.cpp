@@ -510,7 +510,7 @@ std::optional<Pair> Assembler::feed(QByteArrayView b, qint64 now) {
     const auto bottomPts = split ? std::optional<quint32>(word(b, 7)) : std::nullopt;
     if ((split && !z && *bottomPts) || (gray != GrayFormat::None && z) ||
         ((gray == GrayFormat::Mid || gray == GrayFormat::Fast) && (a > LIVE_GRAY_MID_MAX_BYTES || hz != 30)) ||
-        (gray == GrayFormat::NativeJpeg && (a > LIVE_GRAY_JPEG_MAX_BYTES || hz != 30)) ||
+        (gray == GrayFormat::NativeJpeg && (a > LIVE_GRAY_JPEG_MAX_BYTES || (hz != 15 && hz != 20 && hz != 30))) ||
         (gray == GrayFormat::NativeTile && (a != LIVE_GRAY_NATIVE_BYTES || hz != 20)) ||
         (gray == GrayFormat::SmoothTile && (a != LIVE_GRAY_TOP_BYTES || hz != 30))) return bad();
     int stripes = shared && gray == GrayFormat::None ? 4 : 2, size = int(shared ? a + z : z), n = (size + Chunk - 1) / Chunk;

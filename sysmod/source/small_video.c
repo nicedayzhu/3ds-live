@@ -1,8 +1,8 @@
 /*
  * Old 3DS video pipeline: two threads on two cores.
  *
- * The capture worker (core 1) reads every second pixel of the native 400x240
- * top screen into a 200x120 four-bit frame and hands it to the encoder
+ * The capture worker (core 1) packs the native 400x240 top screen
+ * into a four-bit frame and hands it to the encoder
  * through a two-slot ring. The encoder runs on core 0 and writes the JPEG
  * that the sender puts on the wire.
  *
@@ -20,17 +20,12 @@
 #include "live_stream.h"
 #include "live_stream_internal.h"
 
-#include "lz4.h"
-
 #include <string.h>
 
-/*
- * The two capture slots, the exact-block cache and LZ4 scratch share this
- * storage at different times.
- */
-_Alignas(LZ4_stream_t) u8 small_pixels[SMALL_TOP_SLOTS];
-_Static_assert(sizeof small_pixels >= 2 * LIVE_GRAY_FRAME_BYTES,
-	       "the capture ring holds two full-frame slots");
+struct small_capture_storage small_capture_storage;
+_Static_assert(LIVE_GRAY_FRAME_BYTES % 32 == 0 &&
+		   SMALL_DMA_BANK_BYTES % 32 == 0,
+	       "DMA must not invalidate cache lines owned by the encoder");
 _Static_assert(sizeof stream.buffers.encoded[0] >= LIVE_GRAY_JPEG_MAX_BYTES &&
 		   sizeof stream.buffers.pending_bytes >=
 		       LIVE_GRAY_JPEG_MAX_BYTES &&
@@ -69,7 +64,7 @@ static bool encoder_stopping;
 
 static u8 *gray_slot(unsigned index)
 {
-	return small_pixels + (index % 2) * LIVE_GRAY_FRAME_BYTES;
+	return small_capture_storage.frames[index % 2];
 }
 
 static struct capture_stage_point stage_point(void)
@@ -147,7 +142,7 @@ static void record_gray_frame(u32 seq, u64 queued, u32 bytes,
 	w->reused_dct_rows += cost->reused_dct_rows;
 	w->cached_blocks += cost->cached_blocks;
 	w->pipeline_us += cost->pipeline_us;
-	w->within_period += cost->pipeline_us <= 33333;
+	w->within_period += cost->pipeline_us <= 1000000u / LIVE_OLD_FPS;
 }
 
 static void record_gray_jpeg(unsigned quality, u32 size, unsigned limited,
@@ -179,7 +174,7 @@ static void record_capture(bool vram, bool ok, u32 us, bool overlap)
 		s->read_us += us;
 		if (us > s->max_us)
 			s->max_us = us;
-		if (us > 33333)
+		if (us > 1000000u / LIVE_OLD_FPS)
 			s->over_period++;
 		if (overlap) {
 			s->overlapping_reads++;
@@ -208,7 +203,7 @@ static void record_encoder(u32 us, u32 size)
 		stream.counters.max_bytes[0] = size;
 }
 
-/* Read one quarter frame into dst. Runs on the capture thread. */
+/* Read one native frame into dst. Runs on the capture thread. */
 static bool capture_frame(u8 *dst, u32 generation, u64 begin,
 			  struct gray_frame_cost *cost)
 {
@@ -242,9 +237,9 @@ static void encode_job(const struct gray_job *job, const u8 *pixels)
 	u32 sends = video_send_count();
 	u64 encode_begin = svcGetSystemTick();
 	unsigned limited = 0;
-	u32 size = live_jpeg_encode_gray4_half(pixels, q, out, MAX_JPEG,
-					       small_capture_current,
-					       job->generation, &limited);
+	u32 size = live_jpeg_encode_gray4(pixels, q, out, MAX_JPEG,
+					  small_capture_current,
+					  job->generation, &limited);
 	u64 done = svcGetSystemTick();
 	u32 jpeg_us = elapsed_us(encode_begin, done);
 	record_gray_encode_split();
@@ -285,7 +280,7 @@ static void encode_job(const struct gray_job *job, const u8 *pixels)
 	stream.counters.pairs++;
 	/*
 	 * Hold the average frame near LIVE_GRAY_JPEG_TARGET_BYTES so the
-	 * sender keeps its 30 Hz cadence with room for parity and headers.
+	 * sender keeps its 15 Hz cadence with room for parity and headers.
 	 * A hard ceiling is unnecessary: the encoder never exceeds
 	 * LIVE_GRAY_JPEG_MAX_BYTES.
 	 */
@@ -334,9 +329,11 @@ static void gray_encoder_main(void *unused)
 			}
 			index = stage.head % 2;
 			job = stage.jobs[index];
-			++stage.head;
 			LightLock_Unlock(&stage.lock);
 			encode_job(&job, gray_slot(index));
+			LightLock_Lock(&stage.lock);
+			++stage.head;
+			LightLock_Unlock(&stage.lock);
 		}
 	}
 }
@@ -382,17 +379,13 @@ void small_video_frame(u32 pts, u32 generation)
 	u64 begin = svcGetSystemTick();
 	unsigned index;
 	LightLock_Lock(&stage.lock);
-	/*
-	 * The encoder is a whole frame behind: drop the older waiting capture
-	 * rather than stall this one, so the picture keeps following the game.
-	 */
+	/* head stays owned by the encoder until it finishes reading. */
 	if (stage.tail - stage.head >= 2) {
-		++stage.head;
 		++stage.dropped;
-		/* live-stats.txt already reports this counter; a capture the
-		 * encoder never reached is a frame the player did not get. */
+		LightLock_Unlock(&stage.lock);
 		__atomic_add_fetch(&stream.counters.replaced, 1,
 				   __ATOMIC_RELAXED);
+		return;
 	}
 	index = stage.tail;
 	LightLock_Unlock(&stage.lock);

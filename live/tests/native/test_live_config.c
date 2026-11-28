@@ -81,12 +81,12 @@ static void test_old_model(void)
 
 	remove(test_path);
 	assert(live_config_load(&cfg, test_path, true));
-	assert(live_config_valid(&cfg) && cfg.fps == 30 && cfg.rate == 600000);
+	assert(live_config_valid(&cfg) && cfg.fps == 15 && cfg.rate == 600000);
 	assert(!cfg.audio_enabled);
 	/* The gray path has one frame shape: both values are caps. */
 	write_file("fps=24\nbytes_per_second=2000000\naudio=on\n");
 	assert(live_config_load(&cfg, test_path, true));
-	assert(cfg.fps == 30 && cfg.rate == 600000 && cfg.audio_enabled);
+	assert(cfg.fps == 15 && cfg.rate == 600000 && cfg.audio_enabled);
 	write_file("fps=30\nbytes_per_second=400000\n");
 	assert(live_config_load(&cfg, test_path, true) && cfg.rate == 400000);
 	write_file("fps=17\nbytes_per_second=100\n");
@@ -102,15 +102,15 @@ static void test_old_model_ignores_mode_key(void)
 
 	remove(test_path);
 	assert(live_config_load(&cfg, test_path, true));
-	assert(cfg.fps == 30 && cfg.rate == 600000 && !cfg.audio_enabled);
+	assert(cfg.fps == 15 && cfg.rate == 600000 && !cfg.audio_enabled);
 	write_file("old3ds_mode=dual\n");
 	assert(live_config_load(&cfg, test_path, true));
-	assert(cfg.fps == 30 && cfg.rate == 600000 && !cfg.audio_enabled);
+	assert(cfg.fps == 15 && cfg.rate == 600000 && !cfg.audio_enabled);
 	write_file("old3ds_mode=gray\n");
 	assert(live_config_load(&cfg, test_path, true));
-	assert(cfg.fps == 30 && cfg.rate == 600000 && !cfg.audio_enabled);
+	assert(cfg.fps == 15 && cfg.rate == 600000 && !cfg.audio_enabled);
 	write_file("old3ds_mode=\n");
-	assert(live_config_load(&cfg, test_path, true) && cfg.fps == 30 &&
+	assert(live_config_load(&cfg, test_path, true) && cfg.fps == 15 &&
 	       cfg.rate == 600000);
 	/* A New 3DS ignores the Old 3DS caps. */
 	write_file("old3ds_mode=dual\n");

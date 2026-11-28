@@ -425,26 +425,26 @@ static uint8_t mid_gray_pixel(const uint8_t *p, unsigned format)
 						: 1);
 }
 
-/* Half-height column: every second LCD row, two samples a byte. */
+#if defined(__GNUC__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+/* Average adjacent rows before packing the two half-height samples. */
 static inline void gray_bgr_half_column(uint8_t *dst, const uint8_t *s)
 {
 	for (unsigned r = 0; r < 60; ++r) {
 		const uint8_t *a = s + 12 * r;
-		unsigned lo = gray_mix(a[2] >> 4, a[1] >> 4, a[0] >> 4);
-		unsigned hi = gray_mix(a[8] >> 4, a[7] >> 4, a[6] >> 4);
+		uint32_t w[3];
+		memcpy(w, a, sizeof w);
+		uint32_t four = gray_bgr_four(w);
+		unsigned pairs =
+		    ((four & 0x0f0f) + ((four >> 4) & 0x0f0f) + 0x0101) >> 1;
+		unsigned lo = pairs & 15, hi = (pairs >> 8) & 15;
 
 		dst[r] = (uint8_t)(lo | hi << 4);
 	}
 }
 
-/*
- * Half-height panel reader: every LCD column, every second row. A whole
- * 400x240 frame is 288 KB, which the VRAM bridge cannot deliver inside one
- * 16.7 ms display field, so a full read always crosses a flip and tears the
- * picture. Half the rows fit, and the player doubles the height again.
- * uncached stages each column with 64-bit loads for mapped VRAM; FCRAM is
- * already cached.
- */
+#endif
+
+/* Preserve single-row features when reducing the height by two. */
 void fb_to_gray4_half(uint8_t *dst, const uint8_t *src, uint32_t format,
 		      uint32_t pitch, uint32_t cols, bool uncached)
 {
@@ -455,6 +455,7 @@ void fb_to_gray4_half(uint8_t *dst, const uint8_t *src, uint32_t format,
 	for (unsigned c = 0; c < cols; ++c, dst += 60, src += pitch) {
 		const uint8_t *pixels = src;
 
+#if defined(__GNUC__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 		if (format == FB_BGR8) {
 			if (uncached) {
 				for (unsigned i = 0; i < sizeof column;
@@ -469,12 +470,21 @@ void fb_to_gray4_half(uint8_t *dst, const uint8_t *src, uint32_t format,
 			gray_bgr_half_column(dst, pixels);
 			continue;
 		}
+#else
+		(void)uncached;
+		(void)column;
+#endif
 		if (format > FB_RGBA4)
 			continue;
 		for (unsigned r = 0; r < 60; ++r) {
 			const uint8_t *a = pixels + (4 * r) * bpp;
-			unsigned lo = mid_gray_pixel(a, format);
-			unsigned hi = mid_gray_pixel(a + 2 * bpp, format);
+			unsigned lo = (mid_gray_pixel(a, format) +
+				       mid_gray_pixel(a + bpp, format) + 1) /
+				      2;
+			unsigned hi =
+			    (mid_gray_pixel(a + 2 * bpp, format) +
+			     mid_gray_pixel(a + 3 * bpp, format) + 1) /
+			    2;
 
 			dst[r] = (uint8_t)(lo | hi << 4);
 		}

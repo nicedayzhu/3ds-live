@@ -20,7 +20,7 @@ static void write_capture_source(FILE *file, const char *source,
 {
 	fprintf(file,
 		"capture_%s_ok=%lu\ncapture_%s_failed=%lu\ncapture_%s_mean_us=%"
-		"llu\ncapture_%s_max_us=%lu\ncapture_%s_over_33333us=%lu\n",
+		"llu\ncapture_%s_max_us=%lu\ncapture_%s_over_66666us=%lu\n",
 		source, U32(s->ok), source, U32(s->failed), source,
 		U64(s->ok ? s->read_us / s->ok : 0), source, U32(s->max_us),
 		source, U32(s->over_period));
@@ -69,6 +69,14 @@ static void write_gray_jpeg(FILE *f, const struct live_top_capture_stats *s)
 	    U64(c->dma_wait_us), U64(c->sample_us), U32(c->vram_dma_frames),
 	    U32(c->dma_frames), U32(c->direct_frames), U32(c->flipped_frames),
 	    U32(c->dma_failures), U32(c->cancelled), U32(c->wide_frames));
+	fprintf(
+	    f, "gray_vram_parallel_attempts=%lu\ngray_vram_parallel_late=%lu\n",
+	    U32(c->parallel_attempts), U32(c->parallel_late));
+	fprintf(f,
+		"gray_vram_snapshot_frames=%lu\ngray_snapshot_create_result=%"
+		"08lx\ngray_snapshot_map_result=%08lx\n",
+		U32(c->vram_snapshot_frames), U32(c->snapshot_create_result),
+		U32(c->snapshot_map_result));
 	for (unsigned i = 0; i < 5; ++i)
 		fprintf(f, "gray_capture_format%u_frames=%lu\n", i,
 			U32(c->format_frames[i]));
@@ -107,7 +115,7 @@ static void write_gray_windows(FILE *f, const struct live_gray_window *windows)
 	    "first_vram_seq,first_fcram_seq,capture_mean_us,dma_wait_mean_us,"
 	    "sample_mean_us,jpeg_mean_us,mean_bytes,flat_blocks,reused_dct_"
 	    "rows,direct_vram_frames,direct_vram_total_us,dma_vram_total_us,"
-	    "band_frames,pipeline_mean_us,within_33333us,cached_blocks,"
+	    "band_frames,pipeline_mean_us,within_66666us,cached_blocks,"
 	    "probe_source_bytes,probe_vram_copy_us,probe_cached_convert_us,"
 	    "probe_direct_us,observed_flip_frames\n");
 	for (unsigned i = 0; i < LIVE_GRAY_WINDOWS; ++i) {
@@ -289,8 +297,7 @@ bool live_stats_write(const char *path, const struct live_stats *stats,
 	fprintf(file,
 		"source_layout=%s\nsnapshot_mean_us=%llu\nsnapshot_"
 		"max_us=%lu\n",
-		stats->old_model ? "gray4_200x120_point_vram_or_dma"
-				 : "ycbcr420_mcu",
+		stats->old_model ? "gray4_400x240_native" : "ycbcr420_mcu",
 		U64(stats->snapshot_count
 			? stats->snapshot_sum_us / stats->snapshot_count
 			: 0),

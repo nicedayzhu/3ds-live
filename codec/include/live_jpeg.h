@@ -8,34 +8,13 @@
  * storage, so the JPEG staging area shrank from 16 KiB; it still covers the
  * 12848-byte output cap plus the 512-byte direct-output headroom. */
 #define LIVE_SMALL_JPEG_BYTES 14336u
-/* Old 3DS: one complete 200x120 single-component JPEG per frame.
- *
- * The console cannot encode the native 400x240 frame, read its framebuffer
- * and send it inside one 30 FPS period, so the capture reader averages each
- * 2x2 block: a quarter of the pixels, a quarter of the encoder work and half
- * of the VRAM traffic. The receiver doubles the picture back to 400x240.
- *
- * Two four-bit luma samples share a byte, so a quarter frame occupies
- * LIVE_GRAY_QUARTER_BYTES of source buffer. The 375 blocks leave room for a
- * higher quality than the native path: the 6144-byte target is 184 kB/s at
- * 30 FPS, well inside the 600000 B/s cap, and the 12848-byte cap (eleven data
- * fragments plus two parity fragments) is never approached in practice. */
-/* Half-height panel: 400x120, every LCD column and every second row. A
- * 400x240 frame is 288 KB, more than the VRAM bridge can deliver inside one
- * 16.7 ms display field (about 234 KB at the measured 14 MB/s); half the rows
- * fit with room to spare, so a capture always stays inside one field. */
+/* Packed input sizes for the native and legacy gray JPEG geometries. */
 #define LIVE_GRAY_HALF_BYTES (400u * 120u / 2u)
 #define LIVE_GRAY_QUARTER_BYTES (200u * 120u / 2u)
-/* Full 400x240 packed frame: no longer streamed, kept for the offline probe
- * and the ring slots. */
 #define LIVE_GRAY_FRAME_BYTES (400u * 240u / 2u)
 #define LIVE_GRAY_JPEG_TARGET_BYTES 9344u
 #define LIVE_GRAY_JPEG_MAX_BYTES 12848u
-/* Automatic quality stops here. The four-bit source has 16 levels, so what
- * quality buys is the absence of a second quantization on top of them: at 55
- * flat areas show block edges, at 75 they stay clean. The half-height panel
- * leaves both the time (entropy about +2 ms) and the bandwidth (about 6 KB a
- * frame, 180 kB/s at 30 FPS) for it. */
+/* Preserve native text detail while the adaptive encoder budgets each frame. */
 #define LIVE_GRAY_QUALITY_MAX 75u
 /* Native 400x240 LCD columns, low nibble first from the bottom of the LCD.
  * Writes a complete single-component JPEG. One Old 3DS capture worker owns

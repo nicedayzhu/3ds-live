@@ -89,6 +89,28 @@ static void compare_bands(void)
 				assert(live_jpeg_gray4_cached_blocks() == 1500);
 		}
 	}
+	/* A detailed header above a solid background can spend more of the
+	 * frame budget on that header than a sequential band source can. */
+	memset(src.packed, 0, sizeof src.packed);
+	for (unsigned x = 0; x < 400; ++x) {
+		for (unsigned y = 96; y < 120; ++y) {
+			random = 1664525u * random + 1013904223u;
+			src.packed[x * 120 + y] = random >> 24;
+		}
+	}
+	unsigned native_limited, band_limited;
+	size_t limit = LIVE_GRAY_JPEG_MAX_BYTES;
+	result[limit] = reference[limit] = 0xab;
+	size_t native = live_jpeg_encode_gray4(src.packed, 75, reference,
+					       limit, NULL, 0, &native_limited);
+	src.next_row = 0;
+	src.fail_at = 30;
+	size_t band = live_jpeg_encode_gray4_bands(
+	    scratch, read_band, &src, 75, result, limit, NULL, 0, &band_limited);
+	assert(native > band && band && native <= limit);
+	assert(native_limited < band_limited);
+	assert(result[limit] == 0xab && reference[limit] == 0xab);
+
 	src.next_row = 0;
 	src.fail_at = 8;
 	unsigned limited;

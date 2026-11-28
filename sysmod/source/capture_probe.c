@@ -50,7 +50,7 @@ static u64 deadline(unsigned slot)
 static unsigned measure(u64 *elapsed)
 {
 	unsigned next = 0;
-	u8 *previous = data->pixels, *dest = (u8 *)small_pixels;
+	u8 *previous = data->pixels, *dest = small_capture_storage.frames[0];
 	bool have_previous = false;
 	const u64 origin = svcGetSystemTick();
 	while (next < SLOTS && current(0)) {

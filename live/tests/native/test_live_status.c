@@ -102,9 +102,9 @@ static void test_burst_layout(void)
 	test_burst_bounds(&main_status, &aux);
 
 	/* Old 3DS: one fixed gray format. The only capability packet is R28S
-	 * and the media always runs at 30 FPS within 600000 B/s. */
+	 * and the media always runs at 15 FPS within 600000 B/s. */
 	main_status.old_model = true;
-	main_status.fps = 30;
+	main_status.fps = 15;
 	count = live_status_build_burst(burst, sizeof burst, &main_status, &aux,
 					packets, LIVE_STATUS_MAX_PACKETS);
 	assert(count == 8 && packets[1].size == 12);
@@ -112,7 +112,7 @@ static void test_burst_layout(void)
 	assert(!memcmp(offer, "R28S", 4) && get32(offer + 4) == aux.session &&
 	       get32(offer + 8) == 1);
 	assert(!memcmp(burst + packets[2].offset, "R17T", 4));
-	assert(get32(burst + 20) == 30 && get32(burst + 72) == (1u << 30));
+	assert(get32(burst + 20) == 15 && get32(burst + 72) == (1u << 15));
 	test_burst_bounds(&main_status, &aux);
 }
 
@@ -157,10 +157,10 @@ int main(void)
 	assert(get32(packet + 72) & (1u << 30));
 	status.old_model = true;
 	status.rate = status.video_rate = 600000;
-	status.fps = 30;
+	status.fps = 15;
 	assert(live_status_main_build(packet, sizeof(packet), &status) == 76);
 	assert(get32(packet + 68) == 600000 &&
-	       get32(packet + 72) == (1u << 30));
+	       get32(packet + 72) == (1u << 15));
 	status.audio_enabled = true;
 	assert(live_status_main_build(packet, sizeof(packet), &status) == 108);
 	assert(memcmp(packet, "R9ST", 4) == 0);

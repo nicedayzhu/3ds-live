@@ -123,12 +123,32 @@ static void test_quarter_encoder(void)
 					       NULL, 0, &limited));
 }
 
+static void test_half_height_lines(void)
+{
+	static uint8_t half[LIVE_GRAY_HALF_BYTES];
+
+	for (unsigned y = 0; y < ROWS; ++y) {
+		put(0, y, y & 1 ? 255 : 0, y & 1 ? 255 : 0, y & 1 ? 255 : 0);
+		put(1, y, 0, 0, 0);
+	}
+	for (unsigned uncached = 0; uncached < 2; ++uncached) {
+		memset(half, 0xab, sizeof half);
+		fb_to_gray4_half(half, frame, FB_BGR8, PITCH, 2, uncached);
+		for (unsigned i = 0; i < 60; ++i) {
+			assert(half[i] == 0x88);
+			assert(half[i + 60] == 0);
+		}
+		assert(half[120] == 0xab);
+	}
+}
+
 int main(void)
 {
 	test_uniform_screen();
 	test_samples_every_second_pixel();
 	test_keeps_the_picture();
 	test_quarter_encoder();
+	test_half_height_lines();
 	puts("test_gray_quarter: ok");
 	return 0;
 }

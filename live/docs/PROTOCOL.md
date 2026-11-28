@@ -136,14 +136,7 @@ Earlier sender formats remain readable by Qt, including single-screen `R3LP` and
 
 ### Old 3DS native grayscale JPEG (R28)
 
-The Old 3DS has exactly one video format: a complete single-component
-baseline JPEG of the top screen, at a target of 30 FPS within 600000 B/s.
-Current firmware box-filters the panel to 200 × 120 (every second LCD column,
-each 2 × 2 block averaged into one sample) because the console cannot read,
-encode and send the native 400 × 240 frame inside one 33 ms period, and the
-player doubles the picture with bilinear scaling. A 400 × 240 single-component
-JPEG from an older build is still accepted. There is no lower screen, no audio
-and no second codec, so the sender needs no format selection from the receiver.
+The Old 3DS streams the upper panel as a single-component baseline JPEG at a fixed target of 15 FPS within 600000 B/s. Each source pixel contributes one four-bit luma sample. The receiver displays all 400 × 240 pixels at native resolution.
 
 The handheld offers `R28S` in its periodic status burst; a compatible player
 answers `R28A`. Both are 12 bytes: the four-byte tag, the little-endian
@@ -164,18 +157,7 @@ missing fragment is recoverable from its partner and parity, so the receiver
 never needs selective repair for this stream.
 
 The encoder packs two four-bit luma samples per byte and encodes 8 × 8 blocks
-with restart markers per MCU row. A quarter panel is 200 × 120 with a 6144-byte
-payload target, about 7 kB per frame on the wire including fragments, headers
-and parity — roughly 200 kB/s at 30 FPS, well inside the 600000 B/s cap. The
-12848-byte hard limit (eleven data fragments plus two parity fragments) is
-never approached. The quality ceiling is 80: the four-bit source has 16 levels,
-and a higher setting only spends bits on the block transform of those steps.
-
-A receiver that understands `R28P` should present a 400 × 240 canvas rather
-than reserving a blank lower half, and must accept both the 400 × 240 and the
-200 × 120 geometry (a 12-byte SOF0 segment, 8-bit precision, one component).
-`R7ST` (76 bytes) reports the mode: word 16 carries 600000 and word 17 carries
-`1 << 30`.
+with restart markers per MCU row. The payload target is 9344 bytes, the hard limit is 12848 bytes, and automatic quality goes up to Q75. The player accepts older 20 and 30 FPS R28 streams and the older 400 × 120 and 200 × 120 sizes. Current firmware advertises `1 << 15` in word 17 of R7ST.
 
 ### Explicit end of a stream
 
