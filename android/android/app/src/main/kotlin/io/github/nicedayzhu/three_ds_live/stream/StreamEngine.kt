@@ -66,6 +66,12 @@ class StreamEngine(
 
     companion object {
         private const val TAG = "3ds-live"
+
+        /**
+         * R28A capability word: the plain 1168-byte fragment. The wide variant
+         * needs a known MTU, which a phone socket does not report reliably.
+         */
+        private const val GRAY_CAPABILITY = 1
     }
 
     private class Frame(
@@ -116,6 +122,12 @@ class StreamEngine(
     private var peerSupportsRepair = 0
     private var peerSupportsDictionary = false
     private var peerSupportsRows = false
+
+    /**
+     * Set once the handheld offers R28S: the Old 3DS only sends a top-only
+     * grayscale JPEG, so the engine asks for one panel and presents it alone.
+     */
+    @Volatile private var grayModel = false
     private var appliedQuality = 0
     private var configuredAt = 0L
     private var lastConfigNanos = 0L
@@ -125,6 +137,15 @@ class StreamEngine(
 
     private var configSeq = 1
     private var capabilitiesAt = 0L
+
+    private val gray = GrayAssembler(
+        onComplete = ::onGrayFrame,
+        onIncomplete = { seq, missing ->
+            statsIncomplete++
+            statsDropped += missing
+            emit("stats", mapOf("events" to listOf("灰阶帧 $seq 缺 $missing 片")))
+        },
+    )
 
     private val assembler = Assembler(
         onComplete = ::onPair,
@@ -248,6 +269,8 @@ class StreamEngine(
         session = 0
         resolver.reset()
         assembler.reset()
+        gray.reset()
+        grayModel = false
         Logs.i(TAG, "stopped")
         setPhase("idle", null)
     }
@@ -260,7 +283,7 @@ class StreamEngine(
         rate.reset(next.rate)
         audio.muted = next.muted
         audio.volume = next.volume
-        if (layoutChanged) sink.setLayout(VideoSink.Layout.from(next.layout))
+        if (layoutChanged && !grayModel) sink.setLayout(VideoSink.Layout.from(next.layout))
         if (running.get()) {
             if (targetChanged) {
                 peerIp = next.handheldIp.ifEmpty { null }
@@ -395,18 +418,21 @@ class StreamEngine(
         val tag = Wire.tag(data, length)
         val address = packet.address?.hostAddress ?: return
         when (tag) {
-            Wire.DISCOVERY_PROBE_REPLY -> onProbeReply(address, packet.port, data, length, now)
-            Wire.R10P, Wire.R10F, Wire.R19P -> onMedia(data, length, address, packet.port, now, tag)
-            Wire.R3P2, Wire.R3F2 -> onPerScreen(data, length, address, packet.port, now, tag)
-            Wire.R9A1 -> onAudio(data, length, address, now)
-            Wire.R7ST, Wire.R9ST -> onStatus(data, length, address, packet.port, now, tag)
-            Wire.R16S -> onQualityReport(data, length, address, now)
-            Wire.R16Q -> onQualityCapability(data, length, address)
-            Wire.R17S -> onRowsOffer(data, length, address)
-            Wire.R19S -> onRepairOffer(data, length, address)
-            Wire.R20S -> onDictionaryOffer(data, length, address)
-            Wire.R17T -> onByteReport(data, length, address)
-            Wire.R19T -> onRepairReport(data, length, address)
+            Tags.DISCOVERY_PROBE -> onProbeReply(address, packet.port, data, length, now)
+            Tags.PAIR_DATA, Tags.PAIR_PARITY, Tags.REPAIR_DATA -> onMedia(data, length, address, packet.port, now, tag)
+            Tags.GRAY_DATA, Tags.GRAY_PARITY, Tags.GRAY_WIDE_DATA, Tags.GRAY_WIDE_PARITY ->
+                onGrayMedia(data, length, address, packet.port, now)
+            Tags.GRAY_OFFER -> onGrayOffer(data, length, address, packet.port)
+            Tags.SINGLE_DATA, Tags.SINGLE_PARITY -> onPerScreen(data, length, address, packet.port, now, tag)
+            Tags.AUDIO -> onAudio(data, length, address, now)
+            Tags.STATUS, Tags.STATUS_AUDIO -> onStatus(data, length, address, packet.port, now, tag)
+            Tags.QUALITY_OFFER -> onQualityReport(data, length, address, now)
+            Tags.QUALITY_CAPABILITY -> onQualityCapability(data, length, address)
+            Tags.ROW_OFFER -> onRowsOffer(data, length, address)
+            Tags.REPAIR_OFFER -> onRepairOffer(data, length, address)
+            Tags.DICT_OFFER -> onDictionaryOffer(data, length, address)
+            Tags.ROW_REPORT -> onByteReport(data, length, address)
+            Tags.REPAIR_REPORT -> onRepairReport(data, length, address)
         }
     }
 
@@ -434,7 +460,7 @@ class StreamEngine(
             onNewSession()
         }
         lastPeerSeen = now
-        val ack = Wire.message(Wire.DISCOVERY_INVITE_REPLY, replySession, replyChallenge)
+        val ack = Wire.message(Tags.DISCOVERY_ANSWER, replySession, replyChallenge)
         if (!sendBinary(ack, address, port)) {
             Logs.w(TAG, "3DLA to $address:$port failed")
         }
@@ -443,6 +469,8 @@ class StreamEngine(
     }
 
     private fun onNewSession() {
+        grayModel = false
+        gray.reset()
         assembler.reset()
         resolver.reset()
         audio.reset()
@@ -471,10 +499,68 @@ class StreamEngine(
         packets++
         windowPackets++
         windowBytes += length + 28
-        if (tag == Wire.R19P) repairPackets++
+        if (tag == Tags.REPAIR_DATA) repairPackets++
         if (assembler.submit(data, length, now)) {
             if (phase == "reserved" || phase == "inviting") setPhase("live", null)
         }
+    }
+
+    /**
+     * R28S: the Old 3DS offers the only format it has. Answering R28A with
+     * capability 1 is what makes it start streaming, and the answer also tells
+     * the user-facing state that this session has a single panel.
+     */
+    private fun onGrayOffer(data: ByteArray, length: Int, address: String, port: Int) {
+        if (length < 12) return
+        val offeredSession = Wire.int(data, 4)
+        if (!accepts(address, offeredSession)) return
+        peerIp = address
+        peerPort = port
+        lastPeerSeen = SystemClock.elapsedRealtimeNanos()
+        val first = !grayModel
+        if (first) {
+            Logs.i(TAG, "R28S from $address: Old 3DS grayscale stream")
+            grayModel = true
+            applyScreenMask()
+            applyDeviceLayout()
+            // Flutter sizes the preview from its own layout setting, so it has
+            // to learn that this session only has a top screen.
+            emit("layout", mapOf("layout" to "topOnly"))
+            emitState()
+        }
+        sendBinary(Wire.message(Tags.GRAY_ACK, session, GRAY_CAPABILITY), address, port)
+        // The module streams 30 FPS and 600 kB/s by itself; one configuration
+        // after the offer is enough, the periodic repeat only adds traffic.
+        if (first) sendConfiguration(force = true)
+        if (phase == "reserved" || phase == "inviting") setPhase("live", null)
+    }
+
+    private fun onGrayMedia(data: ByteArray, length: Int, address: String, port: Int, now: Long) {
+        if (!accepts(address, Wire.int(data, 4))) return
+        peerPort = port
+        peerIp = address
+        lastPeerSeen = now
+        lastTraffic = now
+        packets++
+        windowPackets++
+        windowBytes += length + 28
+        gray.submit(data, length, now)
+    }
+
+    private fun onGrayFrame(frame: GrayAssembler.Frame) {
+        // A gray frame is a complete JPEG with no lower panel; the pair path
+        // already handles a missing screen by keeping the last bitmap.
+        onPair(
+            Assembler.Pair(
+                frame.seq,
+                frame.pts,
+                frame.fps,
+                frame.jpeg,
+                ByteArray(0),
+                false,
+                frame.completeAtNanos,
+            ),
+        )
     }
 
     private fun onPerScreen(data: ByteArray, length: Int, address: String, port: Int, now: Long, tag: String) {
@@ -515,7 +601,7 @@ class StreamEngine(
     }
 
     private fun onStatus(data: ByteArray, length: Int, address: String, port: Int, now: Long, tag: String) {
-        val minimum = if (tag == Wire.R9ST) 108 else 76
+        val minimum = if (tag == Tags.STATUS_AUDIO) 108 else 76
         if (length < minimum) return
         val statusSession = Wire.int(data, 4)
         if (!accepts(address, statusSession)) return
@@ -555,7 +641,7 @@ class StreamEngine(
         if (!accepts(address, offeredSession)) return
         peerSupportsRows = true
         val ref = resolver.referenceSeq
-        sendBinary(Wire.message(Wire.R17A, session, if (ref != null) 1 else 0, ref ?: 0), address, peerPort)
+        sendBinary(Wire.message(Tags.ROW_ACK, session, if (ref != null) 1 else 0, ref ?: 0), address, peerPort)
     }
 
     private fun onRepairOffer(data: ByteArray, length: Int, address: String) {
@@ -563,7 +649,7 @@ class StreamEngine(
         val offeredSession = Wire.int(data, 4)
         if (!accepts(address, offeredSession)) return
         peerSupportsRepair = Wire.int(data, 12).coerceIn(0, 16)
-        sendBinary(Wire.message(Wire.R19A, session, 1), address, peerPort)
+        sendBinary(Wire.message(Tags.REPAIR_ACK, session, 1), address, peerPort)
     }
 
     private fun onDictionaryOffer(data: ByteArray, length: Int, address: String) {
@@ -572,7 +658,7 @@ class StreamEngine(
         if (!accepts(address, offeredSession)) return
         peerSupportsDictionary = true
         resolver.setDictionarySupported(true)
-        sendBinary(Wire.message(Wire.R20A, session, 1), address, peerPort)
+        sendBinary(Wire.message(Tags.DICT_ACK, session, 1), address, peerPort)
     }
 
     private fun onByteReport(data: ByteArray, length: Int, address: String) {
@@ -606,7 +692,7 @@ class StreamEngine(
         val bottom = if (pair.bottom.isEmpty()) null else resolver.resolve(pair.bottom, 1)
         if (resolver.completePair(pair.seq, top, bottom)) {
             peerIp?.let { address ->
-                sendBinary(Wire.message(Wire.R17A, session, 1, pair.seq), address, peerPort)
+                sendBinary(Wire.message(Tags.ROW_ACK, session, 1, pair.seq), address, peerPort)
             }
         }
         if (resolver.consumeFreshKeyRequest()) requestFreshKey()
@@ -700,7 +786,7 @@ class StreamEngine(
         if (now - lastAckNanos < 250_000_000L) return
         lastAckNanos = now
         val address = peerIp ?: return
-        sendBinary(Wire.message(Wire.R17A, session, 0, 0), address, peerPort)
+        sendBinary(Wire.message(Tags.ROW_ACK, session, 0, 0), address, peerPort)
     }
 
     private fun requestRepair(seq: Int, pts: Long, indices: IntArray) {
@@ -716,7 +802,7 @@ class StreamEngine(
         Logs.d(TAG, "repair seq=$seq indices=${indices.joinToString(",")}")
         val buffer = java.nio.ByteBuffer.allocate(20 + indices.size)
             .order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        buffer.put(Wire.R19N.toByteArray(Charsets.US_ASCII))
+        buffer.put(Tags.REPAIR_NACK.toByteArray(Charsets.US_ASCII))
         buffer.putInt(session)
         buffer.putInt(seq)
         buffer.putInt(pts.toInt())
@@ -726,6 +812,18 @@ class StreamEngine(
     }
 
     // ---------------------------------------------------------------- tick
+
+    /**
+     * Applies the layout the current device needs. Texture surfaces may only be
+     * recreated from the platform thread, so the switch is posted there.
+     */
+    private fun applyDeviceLayout() {
+        val target = if (grayModel) VideoSink.Layout.TOP_ONLY else VideoSink.Layout.from(settings.layout)
+        if (sink.layout == target) return
+        mainHandler.post {
+            if (running.get() && sink.layout != target) sink.setLayout(target)
+        }
+    }
 
     private fun tickLoop() {
         while (running.get()) {
@@ -756,7 +854,7 @@ class StreamEngine(
             invite(now)
         } else {
             if (now - lastInviteNanos > 1_000_000_000L) {
-                sendBinary(Wire.message(Wire.DISCOVERY_PROBE, 1), address, 8002)
+                sendBinary(Wire.message(Tags.DISCOVERY_INVITE, 1), address, 8002)
                 lastInviteNanos = now
             }
             sendConfiguration(force = false)
@@ -768,18 +866,19 @@ class StreamEngine(
         }
         audio.tick(now)
         assembler.poll(now, peerSupportsRepair, (settings.bufferMs + 90).toLong() * 1_000_000L)
+        gray.poll(now)
         emitWindow(now)
     }
 
     private fun invite(now: Long) {
         if (!settings.autoDiscover && settings.handheldIp.isNotEmpty()) {
-            sendBinary(Wire.message(Wire.DISCOVERY_PROBE, 1), settings.handheldIp, 8002)
+            sendBinary(Wire.message(Tags.DISCOVERY_INVITE, 1), settings.handheldIp, 8002)
             lastInviteNanos = now
             return
         }
         if (now - lastInviteNanos < 1_000_000_000L) return
         lastInviteNanos = now
-        val probe = Wire.message(Wire.DISCOVERY_PROBE, 1)
+        val probe = Wire.message(Tags.DISCOVERY_INVITE, 1)
         sendBroadcast(probe)
     }
 
@@ -813,7 +912,8 @@ class StreamEngine(
         }
     }
 
-    private fun screenMask(): Int = 3
+    /** The Old 3DS module ignores a mask above 1 and only has a top screen. */
+    private fun screenMask(): Int = if (grayModel) 1 else 3
 
     private fun applyScreenMask() {
         assembler.requiredPanels = screenMask()
@@ -821,32 +921,34 @@ class StreamEngine(
     }
 
     private fun sendConfiguration(force: Boolean) {
+        // A gray session needs one configuration, not a repeat every second.
+        if (grayModel && !force) return
         val address = peerIp ?: return
         val now = SystemClock.elapsedRealtimeNanos()
-        val needsCombined = !assembler.combined
+        val needsCombined = !assembler.combined && !grayModel
         val qualityMismatch = peerSupportsQuality && appliedQuality != settings.quality
         if (!force && !needsCombined && !qualityMismatch && now - lastConfigNanos < 1_000_000_000L) return
         if (!force && now - lastConfigNanos < 500_000_000L) return
         lastConfigNanos = now
         val requestSeq = configSeq++
         sendBinary(
-            Wire.message(Wire.R6CF, session, requestSeq, settings.fps, rate.requested),
+            Wire.message(Tags.CONFIG_LEGACY, session, requestSeq, settings.fps, rate.requested),
             address,
             peerPort,
         )
         sendBinary(
-            Wire.message(Wire.R10C, session, requestSeq, settings.fps, rate.requested, 1),
+            Wire.message(Tags.CONFIG_BUDGET, session, requestSeq, settings.fps, rate.requested, 1),
             address,
             peerPort,
         )
         sendBinary(
-            Wire.message(Wire.R23C, session, screenMask()),
+            Wire.message(Tags.SCREEN_MASK, session, screenMask()),
             address,
             peerPort,
         )
         if (peerSupportsQuality) {
             sendBinary(
-                Wire.message(Wire.R16C, session, requestSeq, settings.fps, rate.requested, 1,
+                Wire.message(Tags.CONFIG_QUALITY, session, requestSeq, settings.fps, rate.requested, 1,
                     settings.quality, screenMask()),
                 address,
                 peerPort,
@@ -854,18 +956,21 @@ class StreamEngine(
         }
     }
 
+    /** A gray frame carries one panel, a pair carries two. */
+    private fun panelsPerFrame(): Int = if (grayModel) 1 else 2
+
     private fun sendFeedback(now: Long) {
         val address = peerIp ?: return
         if (now - lastFeedbackNanos < 500_000_000L) return
         lastFeedbackNanos = now
         val elapsedUs = (now - sessionStarted) / 1000
         val request = Wire.message(
-            Wire.R3FB,
+            Tags.FEEDBACK,
             session,
             (elapsedUs / 1000).toInt(),
             packets.toInt(),
-            (pairs * 2).toInt(),
-            (incompletePairs * 2).toInt(),
+            (pairs * panelsPerFrame()).toInt(),
+            (incompletePairs * panelsPerFrame()).toInt(),
             settings.bufferMs,
         )
         sendBinary(request, address, peerPort)
@@ -877,7 +982,7 @@ class StreamEngine(
         lastAckNanos = now
         val ref = resolver.referenceSeq
         if (ref != null) {
-            sendBinary(Wire.message(Wire.R17A, session, 1, ref), address, peerPort)
+            sendBinary(Wire.message(Tags.ROW_ACK, session, 1, ref), address, peerPort)
         }
     }
 
@@ -906,7 +1011,14 @@ class StreamEngine(
     }
 
     private fun emitState() {
-        events(mapOf("type" to "state", "phase" to phase, "message" to message))
+        events(
+            mapOf(
+                "type" to "state",
+                "phase" to phase,
+                "message" to message,
+                "model" to if (grayModel) "old3ds" else "new3ds",
+            ),
+        )
     }
 
     private fun emitDevices() {

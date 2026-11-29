@@ -132,7 +132,7 @@ class _LivePageState extends State<LivePage> {
   @override
   Widget build(BuildContext context) {
     final controller = context.live;
-    final layout = controller.settings.layout;
+    final layout = controller.effectiveLayout;
     final textureId = controller.textureId;
 
     final canvasSize = _canvasSize(layout);

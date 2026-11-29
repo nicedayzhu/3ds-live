@@ -42,6 +42,16 @@ class LiveController extends ChangeNotifier {
 
   StreamSettings settings = const StreamSettings();
 
+  /// Layout the connected device forces (an Old 3DS only has a top screen).
+  ///
+  /// Kept apart from [settings] so a short gray session does not overwrite the
+  /// layout the user picked for a New 3DS.
+  VideoLayout? deviceLayout;
+
+  /// What the preview should draw: the device's layout wins until the user
+  /// chooses another one.
+  VideoLayout get effectiveLayout => deviceLayout ?? settings.layout;
+
   bool get isRunning => phase.isRunning;
   bool get isLive => phase == StreamPhase.live;
 
@@ -125,6 +135,8 @@ class LiveController extends ChangeNotifier {
   Future<void> applySettings(StreamSettings next) async {
     final previous = settings;
     settings = next;
+    // An explicit layout choice wins over what the device forced.
+    if (previous.layout != next.layout) deviceLayout = null;
     notifyListeners();
     unawaited(_persistSettings());
     if (!isRunning || mockMode) return;
@@ -283,6 +295,14 @@ class LiveController extends ChangeNotifier {
           Map<String, dynamic>.from((event['window'] as Map?) ?? const {}),
         );
         if (next.windowSeconds > 0) _appendStats(next, replaceLatest: true);
+      case 'layout':
+        // The engine switches to a single panel when an Old 3DS offers its
+        // grayscale stream; the preview canvas has to follow or the picture
+        // would be stretched into a two-screen box.
+        final name = event['layout'] as String?;
+        for (final value in VideoLayout.values) {
+          if (value.name == name) deviceLayout = value;
+        }
       case 'recording':
         recording = event['active'] as bool? ?? false;
         recordingPath = event['path'] as String?;

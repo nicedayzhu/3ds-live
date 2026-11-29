@@ -81,6 +81,30 @@ UDP socket ─▶ 报文分发（tag + 长度 + 端点/session 校验）
         └─ 音频：PCM → AudioTrack（低延迟，4×10 ms）
 ```
 
+### 3.2.1 Old 3DS 灰度流
+
+老机只有一种视频格式：**400×120 半高面板的单分量灰度 JPEG**（400×240 的原生面板读不进一个显示场，
+见 `docs/3DS_ARCHITECTURE.md`），所以 Android 端要按下面的路径单独处理，不能套用双屏/行复用那套：
+
+| 步骤 | 报文 | 处理 |
+| --- | --- | --- |
+| 能力宣告 | `R28S`（12 B） | 回 `R28A {session, 1}`；同时把会话标记为灰度、屏掩码改为 1、布局切到"仅上屏" |
+| 数据 | `R28P`（36 B 头 + 1168 B 分片） | `GrayAssembler` 按 seq 重组；头里的下屏长度与下屏时间戳必须为 0 |
+| 校验 | `R28F`（2 条 stripe） | 每条 stripe 只补一个洞，与 `R10F` 同法 |
+| 呈现 | — | 完整 JPEG → `BitmapFactory` → 单屏画布；400×120 拉满 400×240 区域即等于"高度 2×" |
+| 诊断 | `R7ST`（76 B） | 与双屏相同，`sentTop`/`sentBottom` 取 word 7/8，老机只有上屏有值 |
+
+要点：
+
+- 老机的 `R19S`（修复）只在 New 3DS 上发送，所以灰度流**没有补片通道**：不完整帧直接丢弃并计数；
+- 灰度会话不发周期配置：`R28S` 之后发一次 `R6CF`/`R10C`/`R23C`（掩码 1）即可，模块自己把
+  FPS 固定为 30、码率上限 600000 B/s；
+- `R28W`/`R28Y`（1336 B 宽分片）只有当接收端在 `R28A` 里报 5 时才用；手机侧拿不到可靠 MTU，一律回 1；
+- 布局由引擎在收到 `R28S` 时自动切到 `topOnly`，并通过 `layout` 事件让 Flutter 同步画布比例
+  （否则 800×480 的纹理会被塞进 400×480 的双屏框里变形）；
+- 标签常量见 `stream/Tags.kt`，它逐条对应 `codec/include/live_wire.h`，字节由 `TagsTest` 与掌机侧的
+  `test_live_wire.c` 双重钉住。
+
 ### 3.3 必须保持的常量
 
 | 常量 | 值 | 用途 |
@@ -291,6 +315,7 @@ $env:ANDROID_HOME = $env:ANDROID_SDK_ROOT = 'F:\work\music_online_apk\.toolchain
 | M0 骨架 | 完成 | 工程、主题、导航、通道契约、设置持久化 |
 | M1 能看 | 完成（待真机） | 发现、`R10P/F` 重组 + XOR、JPEG 解码、Texture 合成、`AudioTrack` |
 | M2 稳 | 完成（待真机） | 行复用、R19 修复、R20 LZ4、`R3P2`/`R3F2` 分屏与自适应码率已实现；`R15P` 旧格式未接 |
+| M2.5 Old 3DS | 完成（待真机） | `R28S`/`R28A` 协商、`GrayAssembler`（R28P/R28F，36 B 头、2 stripe）、单屏呈现与自动 `topOnly` 布局；`Tags.kt` 对齐 `live_wire.h` |
 | M3 好用 | 部分完成 | 画质弹层、诊断页、截图、横屏与手势、MP4 录制完成；相册/分享入口待做 |
 | M4 打磨 | 未开始 | 动效微调、国际化、发布签名 |
 
