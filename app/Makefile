@@ -47,7 +47,7 @@ build/launcher_module.o: $(MODULE_ID) build/small_module_id.h
 build/launcher_module.o: CPPFLAGS += -Ibuild -I../sysmod/source
 build/main.o: $(MODULE_ID)
 build/launcher_ui.o: CPPFLAGS += -Ibuild
-build/launcher_ui.o: build/launcher_logo.h
+build/launcher_ui.o: build/launcher_logo.h ../VERSION
 build/launcher_logo.h: $(APP_ICON) make_launcher_logo.py
 	@mkdir -p $(@D)
 	$(PYTHON) make_launcher_logo.py $< $@

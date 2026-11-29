@@ -41,6 +41,10 @@ $(BUILD)/module.elf: $(OBJECTS) $(BUILD)/module_id.o
 
 # The launcher must distinguish the module in memory from the one now on SD,
 # including two locally rebuilt modules with the same release version.
+# devkitARM's %.a rule must never rebuild the installed SDK archive.
+$(CTRULIB)/lib/libctru.a:
+	@test -f "$@"
+
 $(BUILD)/module_id.h: $(OBJECTS) 3dslive.rsf $(CTRULIB)/lib/libctru.a
 	@sha256sum $^ > $@.inputs
 	@sha256sum $@.inputs > $@.digest
