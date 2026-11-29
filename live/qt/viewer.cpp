@@ -1043,7 +1043,7 @@ class Viewer final : public QWidget {
                 this, QStringLiteral("关于 3DS Live"),
                 QStringLiteral("<h3>3DS Live</h3>"
                                "<p>版本 v%1</p>"
-                               "<p>New 3DS 无线双屏投屏接收端。</p>"
+                               "<p>Old 3DS 支持上屏灰度投屏，New 3DS 支持双屏彩色投屏。</p>"
                                "<p><a href=\"https://github.com/nicedayzhu/3ds-live\">"
                                "github.com/nicedayzhu/3ds-live</a></p>")
                     .arg(QCoreApplication::applicationVersion()));
