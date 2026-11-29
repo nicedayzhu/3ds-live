@@ -55,16 +55,7 @@ jobs:
           export DEVKITPRO=/opt/devkitpro
           export DEVKITARM=$DEVKITPRO/devkitARM
           export PATH=$DEVKITPRO/tools/bin:$DEVKITARM/bin:$PATH
-          make -C sysmod LIVE_FRAME_TIMING=0
-          make -C app
-      - name: Stage artifacts
-        run: |
-          mkdir -p dist/SD/3ds/3ds-live dist/SD/luma/sysmodules
-          cp app/3ds-live.3dsx dist/3ds-live.3dsx
-          cp app/build/3ds-live.cia dist/3ds-live.cia
-          cp app/3ds-live.3dsx dist/SD/3ds/3ds-live/3ds-live.3dsx
-          cp live/config/live.ini.example dist/SD/3ds/3ds-live/live.ini.example
-          cp sysmod/3dslive.cxi dist/SD/luma/sysmodules/0004013000F1D402.cxi
+          make -j2 handheld
       - uses: actions/upload-artifact@v4
         with:
           name: 3ds
