@@ -27,7 +27,7 @@ class AssemblerTest {
         val joined = top + bottom
         assertTrue(
             assembler.submit(
-                dataPacket(Wire.R10P, seq = 7, pts = 1000, topLength = top.size,
+                dataPacket(Tags.PAIR_DATA, seq = 7, pts = 1000, topLength = top.size,
                     bottomLength = bottom.size, index = 0, fps = 30, payload = joined),
                 headerLength(joined.size) + joined.size,
                 1_000_000,
@@ -50,7 +50,7 @@ class AssemblerTest {
         val chunk1 = joined.copyOfRange(Wire.CHUNK, joined.size)
 
         assembler.submit(
-            dataPacket(Wire.R10P, seq = 9, pts = 5, topLength = top.size,
+            dataPacket(Tags.PAIR_DATA, seq = 9, pts = 5, topLength = top.size,
                 bottomLength = bottom.size, index = 0, fps = 30, payload = chunk0),
             headerLength(chunk0.size) + chunk0.size,
             1_000_000,
@@ -78,7 +78,7 @@ class AssemblerTest {
         val top = ByteArray(30) { 1 }
         val bottom = ByteArray(30) { 2 }
         val joined = top + bottom
-        val packet = dataPacket(Wire.R10P, 3, 0, top.size, bottom.size, 0, 30, joined)
+        val packet = dataPacket(Tags.PAIR_DATA, 3, 0, top.size, bottom.size, 0, 30, joined)
         val length = headerLength(joined.size) + joined.size
         assembler.submit(packet, length, 1_000_000)
         assembler.submit(packet, length, 1_000_000)
@@ -89,7 +89,7 @@ class AssemblerTest {
     @Test
     fun rejectsLengthBeyondProtocolLimit() {
         val assembler = assembler()
-        val packet = dataPacket(Wire.R10P, 1, 0, 200000, 30, 0, 30, ByteArray(8))
+        val packet = dataPacket(Tags.PAIR_DATA, 1, 0, 200000, 30, 0, 30, ByteArray(8))
         assertTrue(!assembler.submit(packet, 32 + 8, 1_000_000))
     }
 
@@ -101,7 +101,7 @@ class AssemblerTest {
         val joined = top + bottom
         val chunk0 = joined.copyOfRange(0, Wire.CHUNK)
         assembler.submit(
-            dataPacket(Wire.R10P, 11, 0, top.size, bottom.size, 0, 30, chunk0),
+            dataPacket(Tags.PAIR_DATA, 11, 0, top.size, bottom.size, 0, 30, chunk0),
             headerLength(chunk0.size) + chunk0.size,
             1_000_000,
         )
@@ -144,7 +144,7 @@ class AssemblerTest {
         payload: ByteArray,
     ): ByteArray {
         val buffer = ByteBuffer.allocate(Wire.HEADER_R10 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
-        buffer.put(Wire.R10F.toByteArray(Charsets.US_ASCII))
+        buffer.put(Tags.PAIR_PARITY.toByteArray(Charsets.US_ASCII))
         buffer.putInt(42)
         buffer.putInt(seq)
         buffer.putInt(pts.toInt())
@@ -160,7 +160,7 @@ class AssemblerTest {
 class WireTest {
     @Test
     fun messageIsLittleEndianAndTagPrefixed() {
-        val bytes = Wire.message(Wire.R3FB, 1, 2, 3, 4, 5, 6)
+        val bytes = Wire.message(Tags.FEEDBACK, 1, 2, 3, 4, 5, 6)
         assertEquals(28, bytes.size)
         assertEquals("R3FB", Wire.tag(bytes, bytes.size))
         assertEquals(1, Wire.int(bytes, 4))

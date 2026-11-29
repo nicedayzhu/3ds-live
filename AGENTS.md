@@ -176,6 +176,9 @@ DSP 混音 --audio_main--> live_audio_submit -> send_audio（IMA ADPCM，R9A1）
   `_PARITY` 媒体与校验条）。业务代码一律用常量，禁止再写 `"R23C"` 这样的字面量；比较用
   `live_wire_has_tag()`，写入用 `live_wire_put_tag()`。新增格式先加常量，再补
   `live/tests/native/test_live_wire.c` 的字节断言与 `docs/PROTOCOL.md`。
+- Android 端由 `android/android/app/src/main/kotlin/.../stream/Tags.kt` 逐条镜像同一个头文件（同样按方向
+  分组、同名后缀），`TagsTest` 与 `test_live_wire.c` 用字面量各钉一遍。加标签时**三处一起改**：
+  `live_wire.h`、`Tags.kt`、两个测试。
 - 测试代码是**故意**保留字面量的：`test_live_wire.c`、`live/qt/test_session.cpp`、`test_transport.cpp`
   里的 `"R28P"` 就是协议本身，改动 `live_wire.h` 会在测试里先失败，而不是等到真机联调才暴露。
 - 状态：`R7ST`（76 字节，无音频）/ `R9ST`（108 字节，带音频），每秒一次。报文偏移 68 处的 `u32` 是
@@ -186,7 +189,7 @@ DSP 混音 --audio_main--> live_audio_submit -> send_audio（IMA ADPCM，R9A1）
   末尾追加屏掩码）**；`R17A` 确认行复用；`R23C` 只改屏掩码；`R19A` 宣告补片；`R3FB` 回传接收统计。
 - 媒体：`R10P`/`R10F`（双屏组合，4 条 FEC）、`R3P2`/`R3F2`（单屏，每屏 2 条）、`R19P` 定向补片。
 - **不要改字段顺序、长度或字节序**。这些标签同时被 `live/qt/receiver.cpp`（状态长度判定在
-  `receiver.cpp:554`）和 Android 的 `android/android/app/src/main/kotlin/.../stream/Wire.kt` 解析。
+  `receiver.cpp:554`）和 Android 的 `android/android/app/src/main/kotlin/.../stream/{Tags,Wire}.kt` 解析。
   改协议要三端同步，并补 `live/tests/native/` 与 `live/qt/test_session.cpp` 的用例。
 
 ## 4. Old 3DS：单上屏灰度
@@ -346,7 +349,7 @@ PC 端仍保留这些旧格式的解码器与 `receiver_top_tiles` 用例，作�
   丢掉整包（表现是两端都显示已连接、但没有画面）。常量见 `live_pair.h` 的
   `LIVE_MEDIA_HEADER`/`LIVE_SPLIT_HEADER`。PC 测试用自己拼的 36 字节头，所以"测试全绿"并不能证明
   固件发的包能被接受——改协议后要么真机联调，要么给发送端加一个能跑在主机上的打包函数。
-- **协议改动要三端同步**（CXI、`live/qt`、Android `Wire.kt`），并注意 `receiver.cpp` 用的是**报文长度**
+- **协议改动要三端同步**（CXI、`live/qt`、Android `Tags.kt`），并注意 `receiver.cpp` 用的是**报文长度**
   判定版本（68/76/108），加字段会直接让旧判定失效。
 - **CIA 内嵌 CXI**：`app/Makefile` 把本次构建的 CXI 打进 3DSX/CIA 的 RomFS，启动器按 build ID
   （`sysmod/Makefile` 的 sha256 摘要）判断是否需要更新。只改 `sysmod/` 也要重新跑 `make handheld`，

@@ -48,10 +48,10 @@ class PerScreenAssemblyTest {
         val bottom = ByteArray(90) { (it + 5).toByte() }
         val chunk0 = top.copyOfRange(0, Wire.CHUNK)
         val chunk1 = top.copyOfRange(Wire.CHUNK, top.size)
-        assembler.submitPerScreen(packet(Wire.R3P2, 21, 500, 0, top.size, 0, 30, chunk0), 32 + chunk0.size, 1_000_000)
-        assembler.submitPerScreen(packet(Wire.R3P2, 21, 500, 0, top.size, Wire.CHUNK, 30, chunk1), 32 + chunk1.size, 1_000_000)
+        assembler.submitPerScreen(packet(Tags.SINGLE_DATA, 21, 500, 0, top.size, 0, 30, chunk0), 32 + chunk0.size, 1_000_000)
+        assembler.submitPerScreen(packet(Tags.SINGLE_DATA, 21, 500, 0, top.size, Wire.CHUNK, 30, chunk1), 32 + chunk1.size, 1_000_000)
         assertNull(completed)
-        assembler.submitPerScreen(packet(Wire.R3P2, 21, 500, 1, bottom.size, 0, 30, bottom), 32 + bottom.size, 1_000_000)
+        assembler.submitPerScreen(packet(Tags.SINGLE_DATA, 21, 500, 1, bottom.size, 0, 30, bottom), 32 + bottom.size, 1_000_000)
 
         val pair = completed
         assertNotNull(pair)
@@ -67,9 +67,9 @@ class PerScreenAssemblyTest {
         val bottom = ByteArray(50) { 9 }
         val chunk0 = top.copyOfRange(0, Wire.CHUNK)
         val chunk1 = top.copyOfRange(Wire.CHUNK, top.size)
-        assembler.submitPerScreen(packet(Wire.R3P2, 22, 0, 0, top.size, 0, 30, chunk0), 32 + chunk0.size, 1_000_000)
-        assembler.submitPerScreen(packet(Wire.R3F2, 22, 0, 0, top.size, 1, 30, chunk1.copyOf(Wire.CHUNK)), 32 + Wire.CHUNK, 1_000_000)
-        assembler.submitPerScreen(packet(Wire.R3P2, 22, 0, 1, bottom.size, 0, 30, bottom), 32 + bottom.size, 1_100_000)
+        assembler.submitPerScreen(packet(Tags.SINGLE_DATA, 22, 0, 0, top.size, 0, 30, chunk0), 32 + chunk0.size, 1_000_000)
+        assembler.submitPerScreen(packet(Tags.SINGLE_PARITY, 22, 0, 0, top.size, 1, 30, chunk1.copyOf(Wire.CHUNK)), 32 + Wire.CHUNK, 1_000_000)
+        assembler.submitPerScreen(packet(Tags.SINGLE_DATA, 22, 0, 1, bottom.size, 0, 30, bottom), 32 + bottom.size, 1_100_000)
 
         val pair = completed
         assertNotNull(pair)
@@ -84,7 +84,7 @@ class PerScreenAssemblyTest {
         val data = ByteArray(64) { 1 }
         assertTrue(
             !assembler.submitPerScreen(
-                packet(Wire.R3P2, 1, 0, 0, 100, 10, 30, data),
+                packet(Tags.SINGLE_DATA, 1, 0, 0, 100, 10, 30, data),
                 32 + data.size,
                 1_000_000,
             ),
@@ -174,7 +174,7 @@ class SessionPipelineTest {
         val joined = top + bottom
         val buffer = java.nio.ByteBuffer.allocate(Wire.HEADER_R10 + joined.size)
             .order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        buffer.put(Wire.R10P.toByteArray(Charsets.US_ASCII))
+        buffer.put(Tags.PAIR_DATA.toByteArray(Charsets.US_ASCII))
         buffer.putInt(42)
         buffer.putInt(seq)
         buffer.putInt(1000 + seq)
@@ -205,7 +205,7 @@ class SessionPipelineTest {
         val expectedCompact = compact(320, 60, bottomRows.mapIndexed { index, row -> if (index == 5) changed else row })
         val delta = ByteArray(20 + 4 + changed.size)
         val header = java.nio.ByteBuffer.wrap(delta).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        header.put(Wire.R17D.toByteArray(Charsets.US_ASCII))
+        header.put(Tags.ROW_DELTA.toByteArray(Charsets.US_ASCII))
         header.put(1)
         header.put(60)
         header.putShort(320)

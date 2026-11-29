@@ -61,7 +61,7 @@ object JpegRows {
     }
 
     fun isDelta(data: ByteArray): Boolean =
-        data.size >= DELTA_HEADER && Wire.tag(data, data.size) == Wire.R17D
+        data.size >= DELTA_HEADER && Wire.tag(data, data.size) == Tags.ROW_DELTA
 
     /** Rebuilds the compact frame referenced by [delta]; null means "use a fresh key". */
     fun restore(reference: Parsed, delta: ByteArray): ByteArray? {

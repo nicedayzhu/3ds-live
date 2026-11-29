@@ -84,7 +84,7 @@ class Assembler(
     fun submit(data: ByteArray, length: Int, now: Long): Boolean {
         if (length < Wire.HEADER_R10) return false
         val tag = Wire.tag(data, length)
-        if (tag != Wire.R10P && tag != Wire.R10F && tag != Wire.R19P) return false
+        if (tag != Tags.PAIR_DATA && tag != Tags.PAIR_PARITY && tag != Tags.REPAIR_DATA) return false
         val session = Wire.int(data, 4)
         val seq = Wire.int(data, 8)
         val pts = Wire.u32(data, 12)
@@ -100,13 +100,13 @@ class Assembler(
 
         val total = topLength + bottomLength
         val chunks = (total + Wire.CHUNK - 1) / Wire.CHUNK
-        if (index >= chunks && tag != Wire.R10F) return false
+        if (index >= chunks && tag != Tags.PAIR_PARITY) return false
         // A repeated datagram for an already published pair must not create a duplicate frame.
         if (completedRing.contains(seq)) return false
 
         var partial = partials[seq]
         if (partial == null) {
-            if (tag == Wire.R10F) return false // parity without data header: nothing to attach to
+            if (tag == Tags.PAIR_PARITY) return false // parity without data header: nothing to attach to
             partial = Partial(seq, pts, fps, topLength, bottomLength, total, chunks, now)
             partials[seq] = partial
             trim(now)
@@ -114,7 +114,7 @@ class Assembler(
             return false
         }
 
-        if (tag == Wire.R10F) {
+        if (tag == Tags.PAIR_PARITY) {
             if (index >= Wire.STRIPES) return false
             val payload = length - Wire.HEADER_R10
             if (payload <= 0) return false
@@ -133,7 +133,7 @@ class Assembler(
                 partial.chunks[index] = copy
                 partial.received++
                 partial.lastProgress = now
-                if (tag == Wire.R19P) partial.usedRepair = true
+                if (tag == Tags.REPAIR_DATA) partial.usedRepair = true
                 tryRecover(partial, index % Wire.STRIPES, now)
             }
         }
@@ -243,7 +243,7 @@ class Assembler(
     fun submitPerScreen(data: ByteArray, length: Int, now: Long): Boolean {
         if (length < Wire.HEADER_R10) return false
         val tag = Wire.tag(data, length)
-        if (tag != Wire.R3P2 && tag != Wire.R3F2) return false
+        if (tag != Tags.SINGLE_DATA && tag != Tags.SINGLE_PARITY) return false
         val session = Wire.int(data, 4)
         val seq = Wire.int(data, 8)
         val pts = Wire.u32(data, 12)
@@ -258,20 +258,20 @@ class Assembler(
         val chunks = (screenLength + Wire.CHUNK - 1) / Wire.CHUNK
         val key = seq * 2 + screen
         // R3P2 carries a byte offset; R3F2 reuses that word for the stripe index.
-        val stripe = if (tag == Wire.R3F2) offset else -1
+        val stripe = if (tag == Tags.SINGLE_PARITY) offset else -1
         val index = offset / Wire.CHUNK
-        if (tag == Wire.R3P2 && offset % Wire.CHUNK != 0) return false
+        if (tag == Tags.SINGLE_DATA && offset % Wire.CHUNK != 0) return false
 
         var partial = screenPartials[key]
         if (partial == null) {
-            if (tag == Wire.R3F2) return false
+            if (tag == Tags.SINGLE_PARITY) return false
             partial = ScreenPartial(seq, pts, fps, screen, screenLength, chunks, now)
             screenPartials[key] = partial
         } else if (partial.length != screenLength) {
             return false
         }
 
-        if (tag == Wire.R3F2) {
+        if (tag == Tags.SINGLE_PARITY) {
             if (stripe !in 0..1) return false
             val payload = length - Wire.HEADER_R10
             if (payload <= 0) return false
