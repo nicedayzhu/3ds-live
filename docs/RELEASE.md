@@ -24,14 +24,9 @@ git push origin main
 git push origin v0.1.14
 ```
 
-推送 `v0.1.14` 后，`.github/workflows/release.yml` 自动：
+推送到 `main` 会运行 CI。推送与 `VERSION` 对应的 `v0.1.14` 标签后，Release 工作流构建三个平台，使用 `scripts/package.ps1 -ReleaseDirectML` 生成公开完整包和掌机 SD 包。工作流校验两个 ZIP，再将它们与独立的 APK、3DSX、CIA 及校验文件一并发布。完整包的 Windows 播放器使用 DirectML/CPU。
 
-- 构建 3DS、Windows、Android；
-- 组装 Windows/SD/CIA；
-- 生成校验和；
-- 创建 GitHub Release。
-
-不需要改 `release.yml` 里的版本号，也不用手工上传包。
+需要重建已有 Release 时，在 Actions → Release → Run workflow 中选择要构建的分支或标签，输入已有的目标标签。所选源码的 `VERSION` 必须与目标标签一致。重跑会替换同名资产，保留已有的发行说明。
 
 ## 3. 模型版本
 
@@ -47,6 +42,4 @@ MODELS_TAG=v0.1.13
 Settings → Secrets and variables → Actions → Variables → MODELS_TAG
 ```
 
-普通应用版本升级不用动它。
-
-更长期可以把模型放到独立的 `ci-models` Release，避免依赖应用 Release 的 Windows 资产。
+普通应用升级可继续使用原模型。工作流优先读取模型来源 Release 中的 `*-All-Platforms-DirectML.zip`，也支持 `v0.1.13` 使用的 `*-Windows-x64-New3DS.zip`。Windows 构建会按 `live/qt/models.sha256` 校验模型。

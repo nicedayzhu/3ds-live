@@ -34,10 +34,11 @@
 
 独立项目的公开版本从 **v0.1.0** 起算，以项目根目录的 `VERSION` 为准。历史报告里的 1.2.x 是开发测试时的编号。已有测试机要安装新 CIA 时，安装器比较的是 CIA 内部的更新序号；该序号与公开版本分开维护，以便旧测试版可以直接升级。
 
-在掌机和 PC 产物都准备好后，从项目根目录运行以下命令。脚本在 `dist/` 生成发布 ZIP 和 SHA-256 校验文件，并逐项回读校验 ZIP。包内的 `Windows/` 是绿色版播放器，`SD/` 存放按 SD 卡路径排列的 3DSX 和可选配置模板，`3ds-live.cia` 用于从 HOME 菜单启动，`licenses/` 存放项目和掌机组件的许可证。顶层的 `使用指南.html` 由 `INSTALL.md` 生成，内嵌两张配图，解压后可用浏览器离线阅读。
+准备同版本的掌机、Windows 播放器和 Android APK 后，从项目根目录选择与播放器后端对应的打包命令。脚本在 `dist/` 生成完整 ZIP 和 SHA-256 校验文件，并逐项回读校验 ZIP。包内的 `Windows/` 是绿色版播放器，`Android/` 存放 APK，`SD/` 存放按 SD 卡路径排列的 3DSX 和可选配置模板，`3ds-live.cia` 用于从 HOME 菜单启动，`licenses/` 存放项目和掌机组件的许可证。顶层的 `使用指南.html` 由 `INSTALL.md` 生成，内嵌配图，解压后可用浏览器离线阅读。
 
 ```powershell
-.\scripts\package.ps1
+.\scripts\package.ps1 -LocalTensorRT     # 本地 TensorRT 完整包
+.\scripts\package.ps1 -ReleaseDirectML   # GitHub 同款 DirectML 完整包和掌机 SD 包
 ```
 
 本地工作副本可以在 `.git/info/3ds-live-desktop-output` 保留用于恢复发布目录 NTFS 完整性标签的空目录。新建的 `dist/Windows` 仍从父目录继承访问权限，其他工作副本按默认方式创建输出目录。
