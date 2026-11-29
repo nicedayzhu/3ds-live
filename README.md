@@ -4,9 +4,28 @@
 
 <h1 align="center">3DS Live</h1>
 
-<p align="center">把 Nintendo 3DS 的上下屏无线投到 Windows 电脑上，可选游戏立体声。</p>
+<p align="center">把 Nintendo 3DS 的画面无线投到 Windows 电脑。Old 3DS 可看上屏灰度画面，New 3DS 可看彩色双屏、听游戏立体声。</p>
 <p align="center"><img src="docs/images/platforms.svg" width="392" alt="支持 Nintendo 3DS 系列掌机和 Windows x64，项目采用 MIT 许可"></p>
-<p align="center"><a href="INSTALL.md">安装与首次投屏</a> · <a href="live/qt/README.md">播放器操作</a></p>
+<p align="center"><a href="INSTALL.md">安装与首次投屏</a> · <a href="live/qt/README.md">Windows 播放器</a> · <a href="android/README.md">Android 接收端</a></p>
+
+## 支持机型与投屏效果
+
+| 掌机 | 传到播放器的画面 | Windows 目标帧率 | 游戏声音 |
+| --- | --- | --- | --- |
+| Old 3DS、Old 3DS XL / LL、2DS | 仅上屏，原生 400×240 灰度 | 默认 15 FPS，可选 20 FPS 实验档 | 无 |
+| New 3DS、New 3DS XL / LL、New 2DS XL / LL | 彩色双屏，上屏 400×240、下屏 320×240 | 默认 30 FPS | 立体声，默认开启 |
+
+### Old 3DS 真机效果
+
+<p align="center">
+  <a href="docs/images/old3ds-home.jpg"><img src="docs/images/old3ds-home.jpg" width="402" alt="Old 3DS 在 HOME 菜单中选中 Homebrew Launcher，Windows 播放器显示灰度上屏，底栏显示源 15.0 FPS、补帧关"></a>
+</p>
+
+图中是 Windows 播放器收到的 Old 3DS 上屏。掌机保留全部 400×240 像素，每个像素取 4 位亮度（16 级灰度）后编码为 JPEG。
+
+同一台 Old 3DS 连接 Windows 播放器，关闭 PC 画质增强和补帧，每档各测 100 秒。默认 15 FPS 档平均每秒收齐 **14.56 帧**，20 FPS 实验档为 **14.70 帧**。这次提高目标帧率的收益很小，首次投屏可从默认档开始。不同游戏和无线环境下的表现需分别测量。[实测条件与收帧记录](docs/3DS_ARCHITECTURE.md#老机真机收帧记录)
+
+### New 3DS 真机效果
 
 <p align="center">
   <a href="docs/images/home-homebrew.png"><img src="docs/images/home-homebrew.png" width="248" alt="Windows 播放器显示真机 HOME 菜单，选中 Homebrew Launcher"></a>
@@ -18,10 +37,10 @@
 
 ## 第一次投屏
 
-需要已启用 Luma3DS 外部系统模块的掌机，以及一台 **Windows x64** 电脑。New 3DS、New 3DS XL 和 New 2DS XL 默认双屏 30 FPS 并开启声音。Old 3DS、Old 3DS XL 和 2DS 只传上屏灰度画面：掌机按上屏原生 400×240 采集，每像素保留 4 位亮度，默认 15 FPS，可在新版 Windows 播放器中选择 20 FPS 实验档，带宽上限 0.60 MB/s，关闭声音。掌机连 Wi-Fi，电脑可以用网线或 Wi-Fi 接入同一路由器。
+需要已启用 Luma3DS 外部系统模块的掌机，以及一台 **Windows x64** 电脑。掌机连 Wi-Fi，电脑可以用网线或 Wi-Fi 接入同一路由器。
 
 1. **电脑上打开播放器。** 完整解压发布包，双击 `Windows/3DS-Live.exe`。
-2. **掌机上打开 3DS Live。** 使用 Homebrew Launcher 时复制包内 `SD/3ds/` 下的程序；想从 HOME 菜单打开则安装 `3ds-live.cia`。两种方式都已内置直播模块。
+2. **掌机上打开 3DS Live。** 使用 Homebrew Launcher 时复制包内 `SD/3ds/` 下的程序，想从 HOME 菜单打开则安装 `3ds-live.cia`。两种启动器都会按机型自动安装对应的直播模块。
 3. **在「准备就绪」画面按 R + SELECT。** 两端会自动发现对方。看到「正在投屏」后，按 **START** 退出启动器即可进入游戏。再按一次 **R + SELECT** 停止投屏。
 
 如何启用 Luma3DS 外部系统模块、更新程序、看懂通知灯或排查连接，见[图文使用指南](INSTALL.md)。
@@ -35,7 +54,7 @@
 
 《马力欧卡丁车 7》比赛中，上屏看赛道，下屏看排名、道具和对手位置。左图是掌机传出的原尺寸双屏，右图是另一段真机比赛在播放器中的回放。
 
-- **双屏与声音。** 可以同时看上屏动作和下屏地图，在电脑上听游戏立体声。掌机或电脑更换局域网 IP 后会重新连接。
+- **双屏与声音。** New 3DS 可以同时看上屏动作和下屏地图，在电脑上听游戏立体声。掌机或电脑更换局域网 IP 后会重新连接。
 - **画质与流畅度。** New 3DS 上的运动游戏可从均衡档的 Q70、30 FPS、固定 2 MB/s 起步，静态文字和细纹理可试高清档的 Q80。JPEG 质量、目标帧率和带宽都能单独选择。PC 端可按需开启 FBCNN 去块、2× 超分或补帧。[播放器操作说明](live/qt/README.md)
 - **录制与直播。** 按 **Ctrl+R** 可在电脑上保存 MP4。要将画面接入 OBS，可以通过现有 RTSP 服务输出。
 

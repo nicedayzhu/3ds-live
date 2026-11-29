@@ -1,6 +1,6 @@
 # 3DS Live — Android 接收端
 
-把 New 3DS 的上下双屏和游戏立体声，经局域网无线投到 Android 手机。接收端协议与 Windows 播放器一致（[PROTOCOL.md](../live/docs/PROTOCOL.md)），掌机端无需改动，可与 PC 二选一连接。
+通过局域网将 3DS 画面投到 Android 手机。New 3DS 系列可投彩色双屏和游戏立体声。Old 3DS、Old 3DS XL 和初代 2DS 使用原生 **400×240 灰度上屏**，无游戏声音。Android 接收端使用默认的 **15 FPS** 目标，Windows 播放器另支持 20 FPS 实验档。掌机端可与手机或 PC 任选其一连接。[传输协议](../live/docs/PROTOCOL.md)
 
 设计依据：[DESIGN.md](../docs/android/DESIGN.md)（评估、架构、里程碑）与 [UI-SPEC.md](../docs/android/UI-SPEC.md)（设计令牌、页面、组件）。
 
