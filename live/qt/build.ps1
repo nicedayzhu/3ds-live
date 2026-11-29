@@ -17,6 +17,12 @@ $cache = if ($DependencyCache) { [IO.Path]::GetFullPath($DependencyCache) } else
 $build = if ($BuildDirectory) { [IO.Path]::GetFullPath($BuildDirectory) } else { Join-Path $liveRoot 'build/native-cmake' }
 $out = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repo 'dist/Windows' }
 $runtime = Join-Path $out 'runtime'
+$installedManifest = Join-Path $out 'files.sha256'
+if (!$AccelerationDirectory -and $env:GITHUB_ACTIONS -ne 'true' -and
+    ($TensorRT -or !$PSBoundParameters.ContainsKey('TensorRT')) -and (Test-Path -LiteralPath $installedManifest) -and
+    (Select-String -LiteralPath $installedManifest -Pattern '^[a-f0-9]{64}  runtime/acceleration/nvinfer_10\.dll$' -Quiet)) {
+    $AccelerationDirectory = Join-Path $runtime 'acceleration'
+}
 $flatBuild = (Test-Path -LiteralPath "$out/3DS-Live.exe") -and (Test-Path -LiteralPath "$out/Qt6Core.dll") -and (Test-Path -LiteralPath "$out/platforms/qwindows.dll")
 # Retain the meaning of source paths used by incremental builds after moving a flat bundle.
 if ($Models -and !(Test-Path -LiteralPath "$Models/fbcnn.onnx") -and
