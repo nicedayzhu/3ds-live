@@ -1,6 +1,6 @@
 const String appVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '0.1.13',
+  defaultValue: '0.1.14',
 );
 
 const String appRepository = 'nicedayzhu/3ds-live';
